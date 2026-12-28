@@ -21,7 +21,7 @@
   --bar: light-dark(#c5371b, #ff7f5f);
   --bad: light-dark(#a82a10, #ffa48c);
   --focus: light-dark(#1b5fd0, #8dbbff);
-  --gutter: max(clamp(16px, 4vw, 56px), env(safe-area-inset-left));
+  --gutter: max(clamp(16px, 4vw, 56px), env(safe-area-inset-left), 50vw - 620px);
   font:
     400 1rem/1.55 'Archivo Variable',
     system-ui,
@@ -392,13 +392,13 @@ noscript {
   padding-top: clamp(92px, 13vh, 150px);
 }
 .welcome .water {
-  --ship: min(900px, 78cqw);
+  --ship: min(1080px, 78cqw);
   align-self: end;
-  height: calc(min(900px, 78vw) * 0.33 + 40px);
+  height: calc(min(1080px, 78vw) * 0.33 + 40px);
   margin-top: 10px;
 }
 .welcome .ship {
-  transform: translateX(calc(96cqw - var(--ship)));
+  transform: translateX(calc(100cqw - var(--gutter) - var(--ship)));
   animation: arrive 1.8s cubic-bezier(0.2, 0.8, 0.3, 1);
 }
 .welcome :is(.dock, .sign) {
@@ -516,7 +516,6 @@ noscript {
   grid-template-columns: minmax(0, 1fr) minmax(0, 390px);
   gap: 20px;
   align-items: start;
-  max-width: 1320px;
   margin: 0 auto;
   padding: 20px var(--gutter) 28px;
 }
@@ -683,7 +682,6 @@ blockquote {
 
 /* Home, below the water line */
 .depths {
-  max-width: 1320px;
   margin: 0 auto;
   padding: 34px var(--gutter) 30px;
   color: var(--on-sea);
