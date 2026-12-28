@@ -59,7 +59,18 @@ function instrument({ relay, save, breakAt }) {
     return;
   }
   if (save === 'folder') {
-    window.showDirectoryPicker = () => navigator.storage.getDirectory();
+    // Like Chrome, refuse to touch the folder until the page has asked for permission.
+    window.showDirectoryPicker = async () => {
+      const root = await navigator.storage.getDirectory();
+      let asked = false;
+      const { getFileHandle } = root;
+      root.requestPermission = async () => ((asked = true), 'granted');
+      root.getFileHandle = async (...a) => {
+        if (!asked) throw new DOMException('Permission was never requested', 'NotAllowedError');
+        return getFileHandle.apply(root, a);
+      };
+      return root;
+    };
     return;
   }
   window.showSaveFilePicker = async () => {

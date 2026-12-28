@@ -132,7 +132,7 @@ export function receive(app: HTMLElement, room: string, secret: string) {
         ? h(
             'p',
             { class: 'hint' },
-            'Your browser won’t save straight into Downloads or Desktop. Choose or make a folder inside them.',
+            'Your browser won’t save straight into Downloads or Desktop. Choose or make a folder inside them, then choose Save changes.',
           )
         : '',
       !canPick() && total > LARGE

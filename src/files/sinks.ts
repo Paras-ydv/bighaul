@@ -21,6 +21,9 @@ interface Raw {
 }
 
 declare global {
+  interface FileSystemHandle {
+    requestPermission(o: { mode: 'readwrite' }): Promise<PermissionState>;
+  }
   interface Window {
     showSaveFilePicker?(o: { suggestedName: string }): Promise<FileSystemFileHandle>;
     showDirectoryPicker?(o: { mode: 'readwrite'; id?: string }): Promise<FileSystemDirectoryHandle>;
@@ -172,6 +175,9 @@ async function free(dir: FileSystemDirectoryHandle, name: string) {
 /** Saves the files as they are, folders included, never overwriting what is there. */
 export async function saveToFolder(): Promise<Sink> {
   const root = await window.showDirectoryPicker!({ mode: 'readwrite', id: 'haul' });
+  // Chrome asks separately before a site may write, and only soon after a click. Waiting for the first file is too late.
+  if ((await root.requestPermission({ mode: 'readwrite' })) !== 'granted')
+    throw new Error('Try again, and choose Save changes when your browser asks.');
   let out: FileSystemWritableFileStream | undefined;
   return {
     oncancel: () => {},
