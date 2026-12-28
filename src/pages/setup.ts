@@ -14,11 +14,12 @@ export interface Form {
 }
 interface Actions {
   choose: Choose;
+  back: () => void;
   remove: (i: number) => void;
   start: () => Promise<void>;
 }
 
-export function setup(below: HTMLElement, picked: Picked[], form: Form, { choose, remove, start }: Actions) {
+export function setup(below: HTMLElement, picked: Picked[], form: Form, { choose, back, remove, start }: Actions) {
   const total = picked.reduce((n, p) => n + p.file.size, 0);
   const sender = h('input', { id: 'sender', maxLength: 60, value: form.sender, autocomplete: 'name' });
   const note = h('textarea', { id: 'note', maxLength: 500, rows: 2, value: form.note });
@@ -64,6 +65,7 @@ export function setup(below: HTMLElement, picked: Picked[], form: Form, { choose
     h(
       'section',
       { class: 'sheet' },
+      h('button', { type: 'button', class: 'back', onclick: back }, '← Back'),
       h(
         'div',
         { class: 'head' },

@@ -130,6 +130,13 @@ button:disabled {
   background: #a92c13;
   border-color: #a92c13;
 }
+.back {
+  justify-self: start;
+  margin: -8px 0 -8px -10px;
+  padding: 9px 10px;
+  border-color: transparent;
+  background: none;
+}
 .wide {
   width: 100%;
   white-space: normal;

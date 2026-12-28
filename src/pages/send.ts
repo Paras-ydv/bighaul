@@ -20,6 +20,8 @@ export function send(app: HTMLElement) {
 
   let picked: Picked[] = [];
   let live = false;
+  // The setup step has its own history entry, so the browser's back and forward buttons work.
+  const settingUp = () => history.state === 'setup';
   const form: Form = {
     sender: localStorage.getItem('haul.name') ?? '',
     note: '',
@@ -45,16 +47,17 @@ export function send(app: HTMLElement) {
 
   function add(more: Picked[]) {
     if (live || !more.length) return;
-    const next = merge(picked, more);
+    const next = merge(settingUp() ? picked : [], more);
     if (next.length > MAX_FILES)
       return say(`One transfer can hold ${MAX_FILES.toLocaleString()} files. Zip the folder and send the ZIP instead.`);
     say('');
     picked = cleanNames(next);
+    if (!settingUp()) history.pushState('setup', '');
     show();
   }
 
   function show() {
-    if (!picked.length) {
+    if (!picked.length || !settingUp()) {
       harbour.welcome();
       return home(harbour, below, choose);
     }
@@ -62,9 +65,11 @@ export function send(app: HTMLElement) {
     harbour.load(picked.map((p) => p.file.size));
     setup(below, picked, form, {
       choose,
+      back: () => history.back(),
       remove: (i) => {
         picked.splice(i, 1);
-        show();
+        if (!picked.length) history.back();
+        else show();
       },
       start: async () => {
         live = true;
@@ -75,7 +80,7 @@ export function send(app: HTMLElement) {
             form.password = newPassword();
             document.title = DEFAULT_TITLE;
             say('');
-            show();
+            history.back();
           });
           say('');
         } catch (e) {
@@ -86,6 +91,16 @@ export function send(app: HTMLElement) {
       },
     });
   }
+
+  addEventListener('popstate', () => {
+    // Going back must never end a transfer by accident.
+    if (live) {
+      if (!settingUp()) history.pushState('setup', '');
+      return;
+    }
+    say('');
+    show();
+  });
 
   let depth = 0;
   const hover = (on: boolean) => {

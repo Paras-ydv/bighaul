@@ -191,6 +191,35 @@ const scenarios = {
   'relayed, one large file': single({ relay: true, password: false }),
   'direct, connection cut part-way': single({ breakAt: 15 }),
   'relayed, connection cut part-way': single({ relay: true, breakAt: 15 }),
+  'going back from the setup page': async () => {
+    const page = await (await browser.createBrowserContext()).newPage();
+    const choose = async (...files) => (await page.waitForSelector('#files')).uploadFile(...files);
+    const home = 'Send 50';
+    await page.goto(BASE);
+    await choose(small[0], small[1]);
+    await sees(page, '2 files');
+    await click(page, '← Back');
+    await sees(page, home);
+    await page.evaluate(() => history.forward());
+    await sees(page, '2 files');
+    await page.evaluate(() => history.back());
+    await sees(page, home);
+    await choose(small[1]);
+    await sees(page, '1 file,');
+    await page.click('.files button');
+    await sees(page, home);
+    await choose(small[0]);
+    await click(page, 'Create link');
+    await sees(page, 'Waiting for them');
+    for (let i = 0; i < 3; i++) {
+      await page.evaluate(() => history.back());
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    await sees(page, 'Waiting for them');
+    await click(page, 'End transfer');
+    await sees(page, home);
+    await page.browserContext().close();
+  },
   'folder keeps every file': async () => {
     const x = await transfer({ files: small, save: 'folder', accept: 'Accept and choose a folder' });
     await sees(x.guest, 'All here');
