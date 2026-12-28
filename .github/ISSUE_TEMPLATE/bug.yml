@@ -1,0 +1,25 @@
+name: Something isn't working
+description: Report a problem with Haul
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please don't include your link or password.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations: { required: true }
+  - type: input
+    id: sender
+    attributes: { label: Sender's browser and device, placeholder: 'Chrome 150 on Windows 11' }
+  - type: input
+    id: recipient
+    attributes: { label: Recipient's browser and device, placeholder: 'Safari on iPhone 16' }
+  - type: input
+    id: files
+    attributes: { label: Number and size of files, placeholder: '3 files, 12 GB' }
+  - type: dropdown
+    id: route
+    attributes: { label: Connection shown, options: [Direct connection, Encrypted relay, It never connected, Not sure] }

@@ -1,0 +1,13 @@
+name: Report abuse
+description: Someone used Haul to send something harmful
+labels: [abuse]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Issues are public. Don't include links, passwords, files or personal details. Haul doesn't store files, so ending
+        a transfer is up to the sender, but reports help us stop repeated misuse.
+  - type: textarea
+    id: what
+    attributes: { label: What happened? }
+    validations: { required: true }

@@ -1,0 +1,8 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "bighaul",
+  "pages_build_output_dir": "../dist",
+  "compatibility_date": "2026-12-20",
+  // Rooms live in the "haul" Worker; Pages cannot define a Durable Object itself.
+  "services": [{ "binding": "HAUL", "service": "haul" }],
+}

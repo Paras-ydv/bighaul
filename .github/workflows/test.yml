@@ -1,0 +1,23 @@
+name: Test
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - name: Whole transfers in Chrome
+        run: |
+          npm run dev > dev.log 2>&1 &
+          timeout 60 sh -c 'until curl -sf -o /dev/null http://localhost:8799; do sleep 1; done'
+          npm run test:e2e
+      - if: failure()
+        run: cat dev.log
