@@ -316,7 +316,7 @@ export async function receive(app: HTMLElement, room: string, secret: string) {
     outlines?: Map<number, Uint8Array<ArrayBuffer>>,
   ) {
     awake = stayAwake();
-    // Progress is kept when saving to a chosen file or folder, so then there is nothing to warn about.
+    // Progress is kept when saving to a chosen file or folder, so then there is usually nothing to warn about.
     if (!(sink instanceof Disk)) addEventListener('beforeunload', warn);
     harbour.load(picked.map((i) => r.manifest!.files[i].size));
     offered.inert = true;
@@ -335,7 +335,10 @@ export async function receive(app: HTMLElement, room: string, secret: string) {
       sink.onopen = note;
       if (progress) note(progress);
       localStorage.removeItem(leftKey);
-      addEventListener('beforeunload', () => sink.pause());
+      // Leaving in the middle of a write would lose what isn't saved yet. Asking gives it time to finish.
+      addEventListener('beforeunload', (e) => {
+        if (sink.pause()) e.preventDefault();
+      });
       addEventListener('pagehide', () => {
         const now = sink.leave();
         if (now) localStorage.setItem(leftKey, JSON.stringify(now));

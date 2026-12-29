@@ -380,6 +380,7 @@ export class Disk implements Sink {
   /** For when someone may be leaving: starts no new write for a moment, so that `leave` isn't caught during one. */
   pause() {
     this.pausing = new Promise((r) => setTimeout(r, 3000));
+    return this.busy;
   }
   /**
    * For when the page is closing. The browser finishes saving after the page is gone, unless it was in the middle of a
