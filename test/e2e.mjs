@@ -95,15 +95,30 @@ function instrument({ relay, save, breakAt, slow, jumpAt, human, crawl }) {
     delete window.showDirectoryPicker;
     return;
   }
-  const { write } = FileSystemWritableFileStream.prototype;
-  FileSystemWritableFileStream.prototype.write = async function (b) {
-    await write.call(this, b);
-    __bytes += b.length;
-    if (++__writes === breakAt) globalThis.__break();
-    if (jumpAt && __bytes >= jumpAt) {
-      jumpAt = 0;
-      const { now } = Date;
-      Date.now = () => now() + 600_000; // long enough ago to save progress
+  // Files are written by a background worker, which says when each piece is on the disk.
+  const W = Worker;
+  globalThis.Worker = class extends W {
+    constructor(...a) {
+      super(...a);
+      this.sizes = new Map();
+      this.addEventListener('message', ({ data }) => {
+        const size = this.sizes.get(data.id);
+        if (!size || data.error) return;
+        this.sizes.delete(data.id);
+        __bytes += size;
+        if (++__writes === breakAt) globalThis.__break();
+        if (jumpAt && __bytes >= jumpAt) {
+          jumpAt = 0;
+          const { now } = Date;
+          Date.now = () => now() + 600_000; // long enough ago to save progress
+        }
+      });
+    }
+    postMessage(m, ...rest) {
+      super.postMessage(m, ...rest);
+      if (m.act !== 'write') return;
+      this.sizes.set(m.id, m.with[0].length);
+      globalThis.__onwrite?.();
     }
   };
   if (save === 'folder') {
@@ -351,6 +366,65 @@ const scenarios = {
     assert.deepEqual(x.errors, []);
     await x.close();
     return `kept ${Math.round(had / 1e6)} MB`;
+  },
+  'leaving in the middle of a write keeps all of it': async () => {
+    const kept = [];
+    for (const how of ['reload', 'close']) {
+      const x = await transfer({ files: [big], accept: 'Accept and save', slow: 60 });
+      let asked = 0;
+      x.guest.removeAllListeners('dialog');
+      x.guest.on('dialog', async (d) => {
+        asked++;
+        await new Promise((r) => setTimeout(r, 500)); // about as quick as a person can answer
+        await d.accept();
+      });
+      await x.guest.bringToFront();
+      await x.guest.mouse.click(5, 300); // the browser only asks after a real click
+      await written(x.guest, 60 * MB);
+      const back = await x.guest.browserContext().newPage();
+      const link = x.guest.url();
+      await x.guest.bringToFront();
+      const before = await x.guest.evaluate((how) => {
+        const { promise, resolve } = Promise.withResolvers();
+        globalThis.__onwrite = () => {
+          globalThis.__onwrite = undefined;
+          resolve(__bytes);
+          setTimeout(() => (how === 'reload' ? location.reload() : close()));
+        };
+        return promise;
+      }, how);
+      if (how === 'close') await x.guest.close({ runBeforeUnload: true });
+      await new Promise((r) => setTimeout(r, 1500));
+      await back.goto(link);
+      await sees(back, 'Continue where you stopped');
+      const had = await sizeOf(back, 'out');
+      assert.ok(had >= before, `kept ${had} of ${before}, asked ${asked} times`);
+      kept.push(`${how} ${Math.round(had / 1e6)} MB`);
+      if (how === 'close') {
+        await click(back, 'Continue');
+        await sees(back, 'All here');
+        assert.equal(await savedHash(back), sha(readFileSync(big)));
+      }
+      await x.close();
+    }
+    return `kept ${kept.join(', ')}`;
+  },
+  'saving still works if the background worker is gone after an update': async () => {
+    const files = [small[1], small[2], small[3]];
+    let blocked = 0;
+    const x = await transfer({
+      files,
+      save: 'folder',
+      accept: 'Accept and choose a folder',
+      before: async (page) => {
+        await page.setRequestInterception(true);
+        page.on('request', (q) => (q.url().includes('pen.worker') ? (blocked++, q.abort()) : q.continue()));
+      },
+    });
+    await sees(x.guest, 'All here');
+    assert.ok(blocked, 'the worker was never asked for');
+    for (const p of files) assert.equal(await savedHash(x.guest, p.split('/').pop()), sha(readFileSync(p)));
+    await x.close();
   },
   'stopping removes only the unfinished file': async () => {
     const x = await transfer({

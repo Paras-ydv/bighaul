@@ -83,6 +83,10 @@ Chrome keeps what a page wrote only when the file is closed, and checks the whol
 gigabyte. So Haul closes the file when the page is being closed, which Chrome completes in the background. It also does
 so now and then during the transfer, for crashes, using at most about a tenth of the time.
 
+If the page goes away in the middle of a write, everything since the file was last closed is lost. So a background worker
+(`src/files/pen.worker.ts`) does the writing. When someone leaves during a write, the browser asks “Leave site?”, which
+stops the page but not the worker, so the worker finishes the write and closes the file meanwhile.
+
 ## Saving (`src/files/sinks.ts`)
 
 - **Chrome and Edge on computers** write straight to a file or folder the recipient chooses.

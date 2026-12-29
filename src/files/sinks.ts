@@ -3,6 +3,7 @@
 import type { Item } from '../transfer/peer.ts';
 import { join } from '../transfer/crypto.ts';
 import { outline } from '../transfer/same.ts';
+import { type Act, Pen } from './pen.ts';
 import { crc32, ZipWriter, zipSize } from './zip.ts';
 
 type Bytes = Uint8Array<ArrayBuffer>;
@@ -202,6 +203,63 @@ const CHECK = 5e-9 * 1000; // milliseconds a byte, until measured
 const SOONEST = 30_000;
 const BLOCK = 4 * 1024 ** 2;
 
+/** Hands the writing to a background worker, or does it here if the worker can't be loaded. */
+class BackgroundPen {
+  private worker?: Worker;
+  private here?: Pen;
+  private jobs = new Map<number, { act: Act; args: unknown[]; done: () => void; failed: (e: unknown) => void }>();
+  private count = 0;
+  private answered = false;
+
+  private start() {
+    const w = new Worker(new URL('./pen.worker.ts', import.meta.url), { type: 'module' });
+    w.onmessage = ({ data }: MessageEvent<{ id: number; error?: unknown }>) => {
+      this.answered = true;
+      const job = this.jobs.get(data.id);
+      this.jobs.delete(data.id);
+      if (data.error) job?.failed(data.error);
+      else job?.done();
+    };
+    w.onerror = () => {
+      const jobs = [...this.jobs.values()];
+      this.jobs.clear();
+      if (this.answered) return jobs.forEach((j) => j.failed(new Error('Saving stopped unexpectedly.')));
+      // Its script may be gone if Haul was updated since this page was opened. The first job is always to open a file.
+      this.here = new Pen();
+      for (const j of jobs) this.now(j.act, j.args).then(j.done, j.failed);
+    };
+    return w;
+  }
+  private async now(act: Act, args: unknown[]) {
+    await (this.here![act] as (...a: unknown[]) => unknown)(...args);
+  }
+  private run(act: Act, ...args: unknown[]): Promise<void> {
+    if (this.here) return this.now(act, args);
+    this.worker ??= this.start();
+    const id = this.count++;
+    return new Promise((done, failed) => {
+      this.jobs.set(id, { act, args, done, failed });
+      this.worker!.postMessage({ id, act, with: args });
+    });
+  }
+
+  open = (file: FileSystemFileHandle, at: number) => this.run('open', file, at);
+  write = (b: Bytes) => this.run('write', b);
+  seek = (at: number) => this.run('seek', at);
+  truncate = (size: number) => this.run('truncate', size);
+  close = () => this.run('close');
+  abort = () => this.run('abort');
+  save() {
+    void this.run('save').catch(() => {});
+  }
+  stop() {
+    this.worker?.terminate();
+    this.worker = undefined;
+    this.answered = false;
+    this.jobs.clear();
+  }
+}
+
 /**
  * Writes to a file or folder the person chose, so that it can be continued after the page closes.
  * Files are written from start to end, so a file's size on the disk is how far it got.
@@ -210,7 +268,9 @@ export class Disk implements Sink {
   oncancel = () => {};
   onopen: (p: Progress) => void = () => {};
   private file?: FileSystemFileHandle;
-  private out?: FileSystemWritableFileStream;
+  private pen = new BackgroundPen();
+  /** Whether the file is open for writing. */
+  private out = false;
   private at = 0;
   private busy = false;
   private waiting: Bytes[] = [];
@@ -265,8 +325,8 @@ export class Disk implements Sink {
   }
 
   private async extend(at: number) {
-    this.out = await this.file!.createWritable({ keepExistingData: true });
-    if (at) await this.out.seek(at);
+    await this.pen.open(this.file!, at);
+    this.out = true;
     this.at = at;
     this.kept = Date.now();
   }
@@ -340,7 +400,7 @@ export class Disk implements Sink {
     this.held = 0;
     this.busy = true;
     if (!this.out) await this.extend(this.at); // an update that found its first difference
-    await this.out!.write(b);
+    await this.pen.write(b);
     this.busy = false;
     this.at += b.length;
     const now = Date.now();
@@ -354,47 +414,51 @@ export class Disk implements Sink {
     await this.flush();
     if (!this.was || this.at + size > this.was.size) throw new Error('The sender’s files don’t match.');
     this.at += size;
-    await this.out?.seek(this.at);
+    if (this.out) await this.pen.seek(this.at);
   }
   private async settle() {
-    const { out } = this;
-    this.out = undefined;
-    await out?.close();
+    if (this.out) await this.pen.close();
+    this.out = false;
   }
   async close() {
     await this.flush();
     if (this.was && this.at < this.was.size) {
       if (!this.out) await this.extend(this.at);
-      await this.out!.truncate(this.at);
+      await this.pen.truncate(this.at);
     }
     await this.settle();
     this.file = this.was = undefined; // complete, so `abort` must not remove it
   }
-  finish = async () => {};
+  async finish() {
+    this.pen.stop();
+  }
 
   /** Keeps what has been written. */
   async keep() {
     if (this.was) return this.abort();
     await this.close().catch(() => {});
-  }
-  /** For when someone may be leaving: starts no new write for a moment, so that `leave` isn't caught during one. */
-  pause() {
-    this.pausing = new Promise((r) => setTimeout(r, 3000));
-    return this.busy;
+    this.pen.stop();
   }
   /**
-   * For when the page is closing. The browser finishes saving after the page is gone, unless it was in the middle of a
-   * write; then only what was saved along the way is left.
+   * For when someone may be leaving. Saves what there is, and starts no new write for a moment. Returns whether a write
+   * was still going on: if the page goes before that's over, only what was saved along the way is left.
    */
+  pause() {
+    this.pausing = new Promise((r) => setTimeout(r, 3000));
+    if (this.out && !this.was) this.pen.save();
+    return this.busy;
+  }
+  /** For when the page is closing. The browser finishes saving after the page is gone. */
   leave(): Left | undefined {
-    if (!this.out || this.busy || this.was) return undefined;
-    void this.settle().catch(() => {});
+    if (!this.out || this.was) return undefined;
+    this.pen.save();
     return { at: this.at, when: Date.now() };
   }
   /** Removes the file that was being written, or leaves it as it was if it's an update. */
   async abort() {
-    await this.out?.abort().catch(() => {});
-    this.out = undefined;
+    if (this.out) await this.pen.abort().catch(() => {});
+    this.pen.stop();
+    this.out = false;
     if (!this.was) await this.file?.remove?.().catch(() => {});
   }
 }
