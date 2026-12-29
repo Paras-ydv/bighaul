@@ -39,6 +39,11 @@ A lane that loses many packets at once can crawl for seconds while the others ra
 only about half a second of data at a time. If a piece is still late, the recipient says so (`gap`), and the sender sends
 everything on that lane again through the others.
 
+After an outage, every lane can crawl at once, for minutes, on a network that is fine again. New connections start at full
+speed. So when fewer than two lanes still work, or data leaves 8 times slower than before for 3 seconds, the sender opens
+new lanes and moves what is missing onto them. It waits longer before each further attempt, in case the network really is
+that slow.
+
 If WebRTC can't connect, sealed chunks go through the room's WebSocket instead.
 
 ## Sending less (`src/transfer/pack.ts`, `src/transfer/same.ts`)

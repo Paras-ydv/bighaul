@@ -61,24 +61,24 @@ function instrument({ relay, save, breakAt, slow, jumpAt, human, crawl }) {
     };
   }
   if (crawl) {
-    // The first connection takes in data as usual, but a while into the transfer lets none of it out for a minute.
+    // A while into the transfer, this many connections still take in data but never let it out.
     globalThis.__held = 0;
     const { send } = RTCDataChannel.prototype;
     const buffered = Object.getOwnPropertyDescriptor(RTCDataChannel.prototype, 'bufferedAmount').get;
-    let first;
+    const stuck = new Map();
     let sent = 0;
     RTCDataChannel.prototype.send = function (m) {
       if (typeof m === 'string') return send.call(this, m);
-      first ??= this;
       sent += m.byteLength;
-      if (this === first && sent > 30e6 && __held < 3e6) {
+      if (sent > 30e6 && stuck.size < crawl && !stuck.has(this)) stuck.set(this, 0);
+      if (stuck.has(this)) {
+        stuck.set(this, stuck.get(this) + m.byteLength);
         __held += m.byteLength;
-        setTimeout(() => this.readyState === 'open' && (send.call(this, m), (__held = 1)), 60_000);
       } else send.call(this, m);
     };
     Object.defineProperty(RTCDataChannel.prototype, 'bufferedAmount', {
       get() {
-        return buffered.call(this) + (this === first ? __held : 0);
+        return buffered.call(this) + (stuck.get(this) ?? 0);
       },
     });
   }
@@ -278,6 +278,21 @@ const single = (opts) => async () => {
   if (!opts.breakAt) assert.deepEqual(x.errors, []);
   await x.close();
   return `${Math.round((200 * 1.048) / seconds)} MB/s`;
+};
+
+const crawling = (crawl) => async () => {
+  const x = await transfer({ files: [big], accept: 'Accept and save', password: false, crawl });
+  await x.guest.evaluate(() => {
+    globalThis.__lost = false;
+    new MutationObserver(() => {
+      if (document.body.innerText.includes('Connection lost')) __lost = true;
+    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+  await sees(x.guest, 'All here');
+  assert.ok(!(await x.guest.evaluate(() => __lost)), 'it had to start a new session');
+  assert.equal(await savedHash(x.guest), sha(readFileSync(big)));
+  assert.ok(await x.host.evaluate(() => __held > 0), 'nothing was held back');
+  await x.close();
 };
 
 const scenarios = {
@@ -496,13 +511,8 @@ const scenarios = {
     await sees(page, 'The sender isn’t here yet', 15_000);
     await page.browserContext().close();
   },
-  'one connection crawls while the others race ahead': async () => {
-    const x = await transfer({ files: [big], accept: 'Accept and save', password: false, crawl: true });
-    await sees(x.guest, 'All here', 45_000);
-    assert.equal(await savedHash(x.guest), sha(readFileSync(big)));
-    assert.ok(await x.host.evaluate(() => __held > 0), 'nothing was held back');
-    await x.close();
-  },
+  'one connection crawls while the others race ahead': crawling(1),
+  'every connection crawls': crawling(4),
   'nearby devices': async () => {
     const [a, b] = await Promise.all([browser.createBrowserContext(), browser.createBrowserContext()]);
     const [one, two] = await Promise.all([a.newPage(), b.newPage()]);

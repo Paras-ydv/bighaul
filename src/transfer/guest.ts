@@ -81,6 +81,8 @@ export class Receiver {
   /** Bytes that arrived since the last look for gaps, and where we were then. */
   private arrived = 0;
   private stuck = { at: -1, since: 0 };
+  /** Bytes a millisecond lately. */
+  private pace = 0;
   private asked = 0;
   private silence?: ReturnType<typeof setTimeout>;
   private watch?: ReturnType<typeof setInterval>;
@@ -237,7 +239,7 @@ export class Receiver {
     else this.restart();
   }
 
-  /** Asks again for a piece that is stuck while others overtake it. */
+  /** Asks again for a piece that is stuck, usually while others overtake it. */
   private gap() {
     const now = Date.now();
     const rate = this.arrived / LOOK;
@@ -247,10 +249,17 @@ export class Receiver {
     if (this.stuck.at !== this.received) this.stuck = { at: this.received, since: now };
     // On a slow line pieces simply take long.
     const patience = Math.max(LATE, Math.min(STALL, SLACK / (rate || Infinity)));
-    const late = waiting > 0 && now - this.stuck.since >= patience;
+    this.pace = Math.max(rate, this.pace * 0.95);
+    // With nothing overtaking it, the piece may just be on its way, or there may be nothing to send.
+    const quiet = Math.max(2 * LATE, Math.min(STALL, SLACK / (this.pace || Infinity)));
+    const late = now - this.stuck.since >= (waiting ? patience : quiet);
     if (!(late || waiting > MUCH) || now - this.asked < LATE) return;
     this.asked = now;
-    this.pipe?.json({ t: 'gap', from: this.received, to: Math.min(...this.early.keys()) });
+    this.pipe?.json({
+      t: 'gap',
+      from: this.received,
+      to: waiting ? Math.min(...this.early.keys()) : this.received + 1,
+    });
   }
 
   private async request() {

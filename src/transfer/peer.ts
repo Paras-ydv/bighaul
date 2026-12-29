@@ -75,6 +75,9 @@ export const LATE = 1000; // milliseconds before a missing piece is asked for ag
 const SETTLE = 1500; // milliseconds for new lanes to get up to speed
 const MEASURE = 2500;
 const BETTER = 1.15;
+const LIMIT = 128; // connections in one session, counting the ones given up on
+const CRAWL = 8; // this many times slower than before is a crawl
+const PATIENCE = 3; // seconds of it before starting afresh
 
 /** One connection. It is given only what it can send in about half a second, or one slow lane would hold up the rest. */
 class Lane {
@@ -83,18 +86,26 @@ class Lane {
   private rate = 0;
   private seen = 0;
   private when = performance.now();
-  private resting = false;
-  /** After losing many packets at once, a lane can crawl for seconds. It gets nothing new until it is empty. */
+  private rests = 0;
+  private until = 0;
+  /**
+   * After losing many packets at once, a lane can crawl for seconds or minutes. It gets nothing new until it is empty,
+   * and for longer each time.
+   */
   rest() {
-    this.resting = true;
+    if (!this.until) this.until = performance.now() + 2000 * 2 ** this.rests++;
+  }
+  /** For good. What is still on it has to go another way. */
+  retire() {
+    this.until = Infinity;
   }
   get tired() {
-    if (this.resting && !this.dc.bufferedAmount) {
-      this.resting = false;
+    if (this.until && !this.dc.bufferedAmount && performance.now() > this.until) {
+      this.until = 0;
       this.rate = 0;
       this.limit = 2 * PIECE;
     }
-    return this.resting;
+    return !!this.until;
   }
   /** When something last came in here. */
   heard = 0;
@@ -300,9 +311,8 @@ export class Peer {
   private striped(): Pipe {
     const largest = () => Math.floor(Math.min(freest().piece, this.largest)) - PACKED;
     const using = () => {
-      const all = this.lanes.slice(0, this.using);
-      const fit = all.filter((l) => !l.tired);
-      return fit.length ? fit : all;
+      const fit = this.lanes.filter((l) => !l.tired);
+      return (fit.length ? fit : this.lanes).slice(0, this.using);
     };
     const freest = () => using().reduce((a, b) => (b.load < a.load ? b : a));
     let sent: Parcel[] = [];
@@ -311,8 +321,23 @@ export class Peer {
       if (this.closed || lane.dc.readyState !== 'open') return;
       lane.send(b);
       sent.push({ at, end, b, lane, when: Date.now() });
-      if (!this.tuning) void this.tune();
+      if (!this.tuning) {
+        void this.tune();
+        void this.guard();
+      }
     };
+    /** Sends parcels another way, as many as the lanes take in about a second. The other side asks for the rest. */
+    const resend = (parcels: Parcel[]) => {
+      for (const p of parcels) {
+        const lane = freest();
+        if (lane.load > 2 || lane.dc.readyState !== 'open') break;
+        lane.send(p.b);
+        p.lane = lane;
+        p.when = Date.now();
+      }
+      this.unblock();
+    };
+    this.rescue = (old) => resend(sent.filter((p) => old.has(p.lane)));
     return {
       direct: true,
       get chunk() {
@@ -335,15 +360,9 @@ export class Peer {
         const old = sent.filter((p) => p.end > from && Date.now() - p.when > LATE);
         // The lanes holding these up may take seconds more, so everything on them goes another way too.
         const stuck = new Set(old.filter((p) => p.at < to).map((p) => p.lane));
-        const late = old.filter((p) => stuck.has(p.lane));
-        if (stuck.size === using().length) return; // the line itself is slow
+        const late = old.filter((p) => stuck.has(p.lane) || p.lane.tired);
         for (const l of stuck) l.rest();
-        for (const p of late) {
-          p.lane = freest();
-          p.when = Date.now();
-          if (p.lane.dc.readyState === 'open') p.lane.send(p.b);
-        }
-        this.unblock();
+        if (this.lanes.some((l) => !l.tired)) resend(late);
       },
       drained: () => {
         if (this.closed || freest().load < 1) return undefined;
@@ -370,6 +389,38 @@ export class Peer {
     };
   }
   private unblock = () => {};
+  private rescue: (old: Set<Lane>) => void = () => {};
+
+  /**
+   * After an outage or many lost packets, connections can crawl for minutes on a network that is fine again.
+   * New ones start at full speed, so when most lanes are stuck they are all replaced.
+   */
+  private async guard() {
+    let best = 0;
+    let slow = 0;
+    let pause = 3;
+    let since = pause; // seconds since the lanes were replaced
+    while (!this.closed) {
+      const lanes = [...this.lanes];
+      const before = lanes.map((l) => l.sent);
+      await wait(1000);
+      since++;
+      const rate = lanes.reduce((n, l, i) => n + l.sent - before[i], 0);
+      best = Math.max(best * 0.98, rate); // forgotten over time, in case the network did get slower
+      const fit = this.lanes.filter((l) => !l.tired);
+      const busy = fit.slice(0, this.using).every((l) => l.dc.bufferedAmount); // or a disk is what is slow
+      slow = busy && rate < best / CRAWL ? slow + 1 : 0;
+      if ((fit.length >= LANES / 2 && slow < PATIENCE) || since < pause) continue;
+      pause = Math.min(120, pause * 2);
+      since = slow = 0;
+      const old = new Set(this.lanes);
+      if (!(await this.widen(LANES, old))) continue;
+      // The old ones stay open: closing one would end the session, and what is on its way may still arrive.
+      this.lanes = this.lanes.filter((l) => !old.has(l));
+      for (const l of old) l.retire();
+      this.rescue(old);
+    }
+  }
 
   private using = LANES;
   /** Whether the network, and not a disk, has been holding things up. */
@@ -424,13 +475,14 @@ export class Peer {
     return least;
   }
 
-  /** Opens lanes until there are `n`. An older version on the other side never answers. */
-  private async widen(n: number) {
+  /** Opens lanes until there are `n`, not counting `old` ones. An older version on the other side may never answer. */
+  private async widen(n: number, old = new Set<Lane>()) {
+    const count = () => this.lanes.filter((l) => !old.has(l)).length;
     const from = this.pcs.length;
-    const more = n - this.lanes.length;
-    if (more > 0 && from + more <= MOST) await this.open(from, from + more);
+    const more = n - count();
+    if (more > 0 && from + more <= LIMIT) await this.open(from, from + more);
     for (let i = 0; i < 80 && !this.closed; i++) {
-      if (this.lanes.length >= n) return true;
+      if (count() >= n) return true;
       await wait(100);
     }
     return false;
@@ -453,7 +505,7 @@ export class Peer {
   }
 
   private async signal(m: Extract<Message, { t: 'sdp' | 'ice' }>) {
-    if (typeof RTCPeerConnection === 'undefined' || !(m.k >= 0 && m.k < MOST)) return;
+    if (typeof RTCPeerConnection === 'undefined' || !(m.k >= 0 && m.k < LIMIT)) return;
     const pc = this.connection(m.k);
     if (m.t === 'ice') return void (await pc.addIceCandidate(m.ice).catch(() => {}));
     if (m.sdp.type === 'offer') pc.ondatachannel = (e) => this.adopt(m.k, e.channel);
