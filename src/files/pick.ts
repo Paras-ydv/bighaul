@@ -1,6 +1,7 @@
 // Files on their way in: chosen, dropped or pasted.
 
 export const MAX_FILES = 5000;
+export const TOO_MANY = `One transfer can hold ${MAX_FILES.toLocaleString()} files. Zip the folder and send the ZIP instead.`;
 export interface Picked {
   name: string;
   file: File;

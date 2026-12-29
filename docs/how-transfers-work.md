@@ -104,7 +104,7 @@ transfer of their own and passes its link back through that room, sealed. Everyt
 ## Nearby devices (`src/transfer/nearby.ts`, `worker/lobby.ts`)
 
 Devices that open the page join a lobby named after the hash of their IPv4 address, or of the first half of their IPv6
-address. Each announces a made-up name and a public key. Links are sealed for one device with ECDH and AES-GCM.
+address. Each announces a name, made up until its owner types one, and a public key. Links are sealed for one device with ECDH and AES-GCM.
 
 A device using IPv4 and one using IPv6 won't see each other, even on the same Wi-Fi.
 

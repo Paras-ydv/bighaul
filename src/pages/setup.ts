@@ -19,9 +19,12 @@ interface Actions {
   start: () => Promise<void>;
   /** Who the files are for, when that is already known. */
   to?: string;
+  /** They already know who is sending. */
+  named?: boolean;
 }
 
-export function setup(below: HTMLElement, picked: Picked[], form: Form, { choose, back, remove, start, to }: Actions) {
+export function setup(below: HTMLElement, picked: Picked[], form: Form, actions: Actions) {
+  const { choose, back, remove, start, to, named } = actions;
   const total = picked.reduce((n, p) => n + p.file.size, 0);
   const sender = h('input', { id: 'sender', maxLength: 60, value: form.sender, autocomplete: 'name' });
   const note = h('textarea', { id: 'note', maxLength: 500, rows: 2, value: form.note });
@@ -50,7 +53,7 @@ export function setup(below: HTMLElement, picked: Picked[], form: Form, { choose
   const submit = async (e: Event) => {
     e.preventDefault();
     keep();
-    localStorage.setItem('haul.name', form.sender.trim());
+    if (!named) localStorage.setItem('haul.name', form.sender.trim());
     go.disabled = true;
     go.textContent = to ? 'Sending…' : 'Creating link…';
     try {
@@ -88,7 +91,7 @@ export function setup(below: HTMLElement, picked: Picked[], form: Form, { choose
     h(
       'form',
       { class: 'sheet', oninput: keep, onsubmit: submit },
-      h('div', { class: 'field' }, h('label', { htmlFor: 'sender' }, 'Your name (optional)'), sender),
+      !named && h('div', { class: 'field' }, h('label', { htmlFor: 'sender' }, 'Your name (optional)'), sender),
       h('div', { class: 'field' }, h('label', { htmlFor: 'note' }, 'Message (optional)'), note),
       !to &&
         h(

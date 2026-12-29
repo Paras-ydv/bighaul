@@ -1,7 +1,7 @@
 import { DEFAULT_TITLE } from '../config.ts';
 import { forget, heldElsewhere, recallAll } from '../files/memory.ts';
 import { cleanNames } from '../files/names.ts';
-import { fromDrop, fromInput, fromPaste, fromText, MAX_FILES, merge, type Picked } from '../files/pick.ts';
+import { fromDrop, fromInput, fromPaste, fromText, MAX_FILES, merge, TOO_MANY, type Picked } from '../files/pick.ts';
 import { newPassword } from '../transfer/password.ts';
 import type { Gift } from '../transfer/peer.ts';
 import { h } from '../ui/dom.ts';
@@ -18,10 +18,14 @@ export interface Addressee {
   /** Tells them where the files are. Called again if they come back after being away. */
   deliver: (gift: Gift) => void;
   ontook?: () => void;
+  /** What they know this device as, so there is no need to ask for a name. */
+  sender?: string;
+  /** Where to go afterwards, instead of choosing more files here. */
+  leave?: () => void;
 }
 
-/** The sender's side: home, then setting up, then sending. */
-export function send(app: HTMLElement, to?: Addressee) {
+/** The sender's side: home, then setting up, then sending. With files that are already chosen, it sends them at once. */
+export function send(app: HTMLElement, to?: Addressee, chosen?: Picked[]) {
   const harbour = new Harbour();
   const below = h('div');
   const notice = h('p', { class: 'notice', role: 'alert', hidden: true });
@@ -37,7 +41,7 @@ export function send(app: HTMLElement, to?: Addressee) {
   // The setup step has its own history entry, so the browser's back and forward buttons work.
   const settingUp = () => history.state === 'setup';
   const newForm = (): Form => ({
-    sender: localStorage.getItem('haul.name') ?? '',
+    sender: to?.sender ?? localStorage.getItem('haul.name') ?? '',
     note: '',
     password: to ? '' : newPassword(),
     approve: false,
@@ -65,8 +69,7 @@ export function send(app: HTMLElement, to?: Addressee) {
     if (live || !more.length) return;
     if (continuing) return again(more);
     const next = merge(settingUp() ? picked : [], more);
-    if (next.length > MAX_FILES)
-      return say(`One transfer can hold ${MAX_FILES.toLocaleString()} files. Zip the folder and send the ZIP instead.`);
+    if (next.length > MAX_FILES) return say(TOO_MANY);
     say('');
     picked = cleanNames(next);
     if (!settingUp()) history.pushState('setup', '');
@@ -109,6 +112,7 @@ export function send(app: HTMLElement, to?: Addressee) {
     harbour.load(picked.map((p) => p.file.size));
     setup(below, picked, form, {
       to: to?.name,
+      named: !!to?.sender,
       choose,
       back: () => history.back(),
       remove: (i) => {
@@ -263,6 +267,7 @@ export function send(app: HTMLElement, to?: Addressee) {
       if (!settingUp()) history.pushState('setup', '');
       return;
     }
+    if (to?.leave) return to.leave();
     continuing = false;
     say('');
     show();
@@ -297,6 +302,15 @@ export function send(app: HTMLElement, to?: Addressee) {
     if (!(e.target as Element).closest?.('input, textarea')) add(fromPaste(e.clipboardData));
   });
 
+  if (chosen) {
+    picked = cleanNames(chosen);
+    history.pushState('setup', '');
+    harbour.crossing('You', to?.name ?? 'Them');
+    harbour.load(picked.map((p) => p.file.size));
+    // If that fails, the setup step has a button to try again.
+    void start().catch(show);
+    return;
+  }
   show();
   void (async () => {
     // A transfer for one addressee can only be continued from their link.

@@ -1,4 +1,6 @@
+import { fromInput, MAX_FILES, TOO_MANY } from '../files/pick.ts';
 import { Nearby } from '../transfer/nearby.ts';
+import type { Device } from '../transfer/room.ts';
 import { alerts, incoming } from '../ui/components.ts';
 import { h } from '../ui/dom.ts';
 import { Harbour } from '../ui/harbour.ts';
@@ -14,8 +16,54 @@ export async function nearby(app: HTMLElement) {
   const list = incoming('Files that nearby devices send will show up here.');
   const alert = alerts('Notify me when files arrive');
   const n = new Nearby();
+  const name = h('input', { id: 'device', maxLength: 40, autocomplete: 'off', spellcheck: false, value: n.name });
+  name.setAttribute('aria-describedby', 'device-hint');
+  const saved = h('span', { role: 'status' });
+  const rename = () => {
+    const now = name.value.trim() || n.name;
+    name.value = now;
+    if (now === n.name) return;
+    n.rename(now);
+    saved.textContent = 'Saved. ';
+  };
+  name.onchange = rename; // also when they tap somewhere else
+  name.oninput = () => (saved.textContent = '');
+  const notice = h('p', { class: 'notice', role: 'alert', hidden: true });
+
+  let to: Addressee | undefined;
+  let target: Device;
+  const files = h('input', { type: 'file', multiple: true, hidden: true, id: 'files' });
+  const folder = h('input', { type: 'file', hidden: true, id: 'folder' });
+  folder.webkitdirectory = true;
+  for (const input of [files, folder])
+    input.onchange = () => {
+      const picked = fromInput(input);
+      input.value = '';
+      if (!picked.length) return;
+      notice.hidden = picked.length <= MAX_FILES;
+      notice.textContent = TOO_MANY;
+      if (!notice.hidden) return;
+      const { name, key } = target;
+      to = {
+        name,
+        sender: n.name,
+        deliver: (gift) => n.give(key, gift),
+        leave: () => location.reload(),
+      };
+      send(app, to, picked);
+    };
+  const choose = (input: HTMLInputElement, d: Device) => () => {
+    target = d;
+    input.click();
+  };
+  // Phones have no folder chooser.
+  const folders = !matchMedia('(pointer: coarse)').matches;
+
   app.replaceChildren(
     harbour.el,
+    notice,
+    files,
+    folder,
     h(
       'div',
       { class: 'below' },
@@ -27,26 +75,40 @@ export async function nearby(app: HTMLElement) {
         h(
           'p',
           { class: 'soft' },
-          'Open this page on the other device too, on the same Wi-Fi. Then choose who to send to.',
+          'Open this page on the other device too, on the same Wi-Fi. Each device shows its own name here.',
+        ),
+        h(
+          'form',
+          {
+            class: 'field',
+            onsubmit: (e: Event) => {
+              e.preventDefault();
+              rename();
+            },
+          },
+          h('label', { htmlFor: 'device' }, 'This device’s name'),
+          h('div', { class: 'join' }, name, h('button', {}, 'Save')),
+          h(
+            'p',
+            { class: 'hint', id: 'device-hint' },
+            saved,
+            'Use one they’ll recognise, like “Priya’s phone”. Anyone on this internet connection with this page open can see it.',
+          ),
         ),
         devices,
       ),
-      h(
-        'section',
-        { class: 'sheet' },
-        h('h2', {}, `You are ${n.name}`),
-        h('p', { class: 'hint' }, 'Anyone on this internet connection with this page open can see that name.'),
-        list.el,
-        alert.button,
-      ),
+      h('section', { class: 'sheet' }, h('h2', {}, 'Files for you'), list.el, alert.button),
     ),
   );
   document.title = 'Nearby devices · Haul';
 
-  let to: Addressee | undefined;
   n.onchange = () => {
     if (to) return;
-    status.textContent = !n.online ? 'Connecting…' : n.devices.length ? 'Nearby devices' : 'Looking for devices…';
+    status.textContent = !n.online
+      ? 'Connecting…'
+      : n.devices.length
+        ? 'Who do you want to send to?'
+        : 'Looking for devices…';
     devices.replaceChildren(
       ...n.devices.map((d) =>
         h(
@@ -54,16 +116,10 @@ export async function nearby(app: HTMLElement) {
           {},
           h('span', {}, h('b', {}, d.name), h('small', {}, d.kind)),
           h(
-            'button',
-            {
-              type: 'button',
-              class: 'primary',
-              onclick: () => {
-                to = { name: d.name, deliver: (gift) => void n.give(d, gift) };
-                send(app, to);
-              },
-            },
-            'Send files',
+            'div',
+            { class: 'row' },
+            h('button', { type: 'button', class: 'primary', onclick: choose(files, d) }, 'Send files'),
+            folders && h('button', { type: 'button', onclick: choose(folder, d) }, 'Send a folder'),
           ),
         ),
       ),
@@ -71,8 +127,8 @@ export async function nearby(app: HTMLElement) {
   };
   n.ontook = () => to?.ontook?.();
   n.ongift = (from, gift) => {
-    const name = gift.sender ? `${gift.sender} (${from.name})` : from.name;
-    if (list.add(gift, name)) alert.tell(`${name} wants to send you files.`);
+    const who = gift.sender && gift.sender !== from.name ? `${gift.sender} (${from.name})` : from.name;
+    if (list.add(gift, who)) alert.tell(`${who} wants to send you files.`);
   };
   n.onchange();
   await n.open();

@@ -332,6 +332,10 @@ const scenarios = {
   'recipient reloads and continues': async () => {
     const files = [small[1], big, small[3]];
     const x = await transfer({ files, save: 'folder', accept: 'Accept and choose a folder', slow: 120 });
+    // The browser only asks before leaving after a real click, and nobody answers at once.
+    await x.guest.mouse.click(5, 300);
+    x.guest.removeAllListeners('dialog');
+    x.guest.on('dialog', (d) => setTimeout(() => d.accept(), 500));
     await written(x.guest, 50 * MB);
     await x.guest.reload();
     await sees(x.guest, 'Continue where you stopped'); // without asking for the password again
@@ -451,7 +455,7 @@ const scenarios = {
     await click(taker, 'Accept and save');
     await sees(taker, 'All here');
     assert.equal(await savedHash(taker), sha(readFileSync(small[1])));
-    await sees(giver, 'Delivered to 1 person');
+    await sees(giver, 'Delivered to Asha');
     await click(asker, 'Close this link');
     await sees(asker, 'What do you need?');
     assert.deepEqual(errors, []);
@@ -535,11 +539,17 @@ const scenarios = {
     }
     await sees(one, 'Quick Gull');
     await sees(two, 'Coral Otter');
-    await click(one, 'Send files');
-    await sees(one, 'Send files to Quick Gull');
-    await (await one.waitForSelector('#files')).uploadFile(small[3]);
-    await click(one, 'Send to Quick Gull');
-    await sees(one, 'Quick Gull can see your files');
+    assert.equal(await two.$eval('#device', (i) => i.value), 'Quick Gull'); // so its owner knows who they are
+    await two.$eval('#device', (i) => (i.value = ''));
+    await two.type('#device', '  Asha’s phone ');
+    await two.keyboard.press('Enter');
+    await sees(two, 'Saved.');
+    await sees(one, 'Asha’s phone');
+    assert.equal(await one.$$eval('.devices li', (l) => l.length), 1);
+    assert.equal(await two.evaluate(() => localStorage.getItem('haul.device')), 'Asha’s phone');
+    const [chooser] = await Promise.all([one.waitForFileChooser(), click(one, 'Send files')]);
+    await chooser.accept([small[3]]); // that is all it takes
+    await sees(one, 'Asha’s phone can see your files');
     await sees(two, '1 file, 700 KB');
     const href = await two.$eval('.devices a', (x) => x.href);
     const said = await one.evaluate(() => __said.join());
@@ -554,9 +564,10 @@ const scenarios = {
     await click(taker, 'Accept and save');
     await sees(taker, 'All here');
     assert.equal(await savedHash(taker), sha(readFileSync(small[3])));
+    await sees(one, 'Delivered to Asha’s phone');
+    await click(one, 'End transfer');
+    await sees(one, 'Who do you want to send to?'); // ready for the next one
     await two.close();
-    await one.goto('about:blank');
-    await one.goto(`${BASE}/#nearby`);
     await sees(one, 'Looking for devices');
     await Promise.all([a.close(), b.close()]);
   },

@@ -36,8 +36,11 @@ export class Lobby extends DurableObject<Env> {
       return;
     }
     const me = ws.deserializeAttachment() as Seen | null;
-    if (m?.t === 'me' && !me) {
-      const short = (x: unknown, n: number) => String(x ?? '').slice(0, n);
+    const short = (x: unknown, n: number) => String(x ?? '').slice(0, n);
+    if (m?.t === 'me' && me) {
+      ws.serializeAttachment({ ...me, name: short(m.name, 40) }); // a new name, still the same device
+      this.announce();
+    } else if (m?.t === 'me') {
       const id = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
       ws.serializeAttachment({ id, name: short(m.name, 40), kind: short(m.kind, 20), key: short(m.key, 120) });
       this.announce();

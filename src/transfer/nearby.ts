@@ -57,7 +57,7 @@ export class Nearby {
   ontook: (from: Device) => void = () => {};
   devices: Device[] = [];
   online = false;
-  readonly name = ownName();
+  name = ownName();
   private room?: RoomSocket;
   private envelope!: Envelope;
 
@@ -66,13 +66,14 @@ export class Nearby {
     const room = (this.room = new RoomSocket('nearby'));
     room.onstate = (online) => {
       this.online = online;
-      if (online) room.tell({ t: 'me', name: this.name, kind: ownKind(), key: this.envelope.key });
+      if (online) this.introduce();
       else this.devices = [];
       this.onchange();
     };
     room.onevent = async (e) => {
       if (e.t === 'devices') {
         this.devices = e.list.filter((d) => d.id !== e.you);
+        this.deliver();
         this.onchange();
       } else if (e.t === 'from') {
         const from = this.devices.find((d) => d.id === e.id);
@@ -80,15 +81,41 @@ export class Nearby {
         if (note?.t === 'give') {
           this.ongift(from!, note);
           void this.post(from!, { t: 'took' });
-        } else if (note?.t === 'took') this.ontook(from!);
+        } else if (note?.t === 'took') {
+          if (from!.key === this.gift?.key) this.gift = undefined;
+          this.ontook(from!);
+        }
       }
     };
+  }
+
+  private introduce() {
+    this.room?.tell({ t: 'me', name: this.name, kind: ownKind(), key: this.envelope.key });
+  }
+  /** Shows this device under another name, now and next time. */
+  rename(name: string) {
+    this.name = name;
+    localStorage.setItem('haul.device', name);
+    if (this.online) this.introduce();
   }
 
   private async post(to: Device, note: Note) {
     this.room?.tell({ t: 'to', id: to.id, box: await this.envelope.seal(to.key, note) });
   }
-  give = (to: Device, gift: Gift) => this.post(to, { t: 'give', ...gift });
+
+  private gift?: { key: string; gift: Gift; told?: number };
+  /** Says where the files are. Devices reconnect, phones above all while choosing files, so it tries again then. */
+  give(key: string, gift: Gift) {
+    this.gift = { key, gift };
+    this.deliver();
+  }
+  private deliver() {
+    const { gift } = this;
+    const to = gift && this.devices.find((d) => d.key === gift.key);
+    if (!to || gift.told === to.id) return;
+    gift.told = to.id;
+    void this.post(to, { t: 'give', ...gift.gift });
+  }
 
   close() {
     this.room?.close();

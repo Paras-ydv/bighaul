@@ -107,6 +107,7 @@ export async function sending(
         return 'Stopped, or left the page';
     }
   };
+  const called = (n: number) => to?.name ?? `Person ${n}`;
   const row = (g: Guest, n: number) =>
     h(
       'li',
@@ -114,11 +115,11 @@ export async function sending(
       h(
         'div',
         {},
-        h('b', {}, `Person ${n}`),
+        h('b', {}, called(n)),
         g.state === 'receiving' && h('span', { class: 'tag' }, g.direct ? 'Direct connection' : 'Encrypted relay'),
       ),
       h('span', { class: 'num' }, g.state === 'looking' || g.state === 'asking' ? '' : `${percent(g.at, g.total)}%`),
-      h('progress', { max: 1, value: g.total ? g.at / g.total : +(g.state === 'done'), ariaLabel: `Person ${n}` }),
+      h('progress', { max: 1, value: g.total ? g.at / g.total : +(g.state === 'done'), ariaLabel: called(n) }),
       h('p', {}, describe(g)),
       g.state === 'asking' &&
         h(
@@ -143,10 +144,12 @@ export async function sending(
           : active
             ? `Sending, ${percent(active.at, active.total)}%`
             : done
-              ? `Delivered to ${count(done, 'person', 'people')}`
+              ? `Delivered to ${to?.name ?? count(done, 'person', 'people')}`
               : guests.some((g) => g.state === 'looking')
-                ? 'Someone has opened your link'
-                : 'Waiting for them to open the link';
+                ? `${to?.name ?? 'Someone'} ${to ? 'is looking at your files' : 'has opened your link'}`
+                : to
+                  ? `Waiting for ${to.name}`
+                  : 'Waiting for them to open the link';
     document.title = active ? `${percent(active.at, active.total)}% sent · Haul` : `${status.textContent} · Haul`;
     // Rebuilding rows under the pointer would swallow clicks, so only do it when something changed.
     const rows = guests.map((g, i) => row(g, i + 1));

@@ -748,6 +748,9 @@ blockquote {
   padding: 12px 0;
   border-top: 1px solid var(--line);
 }
+.devices .row {
+  justify-content: flex-end;
+}
 .devices span {
   min-width: 0;
   overflow-wrap: anywhere;
