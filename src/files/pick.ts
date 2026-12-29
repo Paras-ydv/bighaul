@@ -4,6 +4,8 @@ export const MAX_FILES = 5000;
 export interface Picked {
   name: string;
   file: File;
+  /** The name before it was made safe and unique. */
+  original?: string;
 }
 
 const wanted = (file: File) => file.name !== '.DS_Store';

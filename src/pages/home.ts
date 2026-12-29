@@ -1,4 +1,5 @@
 import { h } from '../ui/dom.ts';
+import { size } from '../ui/format.ts';
 import type { Harbour } from '../ui/harbour.ts';
 import { color } from '../ui/ship.ts';
 
@@ -26,13 +27,18 @@ const QUESTIONS = [
     'Are my files stored anywhere?',
     'No. They usually travel directly between the two browsers. If a network blocks that, encrypted data passes through a relay, which keeps none of it.',
   ],
+  ['What if the connection drops?', 'Haul reconnects and continues from where it stopped.'],
   [
-    'What if the connection drops?',
-    'Haul reconnects and continues from where it stopped. If either of you closes or reloads the page, you’ll need to start again.',
+    'What if one of us closes the page?',
+    'Open Haul again in the same browser within a week. The sender chooses the same files, and it continues. The recipient can continue if they were saving to a file or folder they chose, which needs Chrome or Edge on a computer. ZIPs and normal downloads start again.',
+  ],
+  [
+    'Who can see me in Nearby devices?',
+    'Anyone on the same internet connection who also has that page open. In an office, café or hotel, that can include strangers. Nobody sees you unless you open the page.',
   ],
   [
     'How fast is it?',
-    'As fast as your upload or their download, whichever is slower. They start receiving straight away, with no upload to wait for.',
+    'As fast as your upload or their download, whichever is slower. They start receiving straight away, with no upload to wait for. Text, code and spreadsheets are compressed on the way. If they already have an older version in the folder they choose, only the parts that changed are sent.',
   ],
   [
     'Which browser should I use?',
@@ -55,10 +61,18 @@ export function home(harbour: Harbour, below: HTMLElement, choose: Choose) {
       choose.folder && h('button', { type: 'button', onclick: choose.folder }, 'Choose a folder'),
     ),
     choose.folder ? h('p', { class: 'drop-hint' }, 'You can also drop or paste files anywhere on this page.') : '',
+    h(
+      'p',
+      { class: 'also' },
+      h('a', { href: '#request' }, 'Ask someone for files'),
+      h('a', { href: '#nearby' }, 'Send to a nearby device'),
+    ),
   );
 
   below.className = 'depths';
+  const tally = h('p', { class: 'tally', hidden: true });
   below.replaceChildren(
+    tally,
     h('h2', {}, 'How it works'),
     h(
       'ol',
@@ -74,4 +88,27 @@ export function home(harbour: Harbour, below: HTMLElement, choose: Choose) {
       h('div', {}, ...QUESTIONS.map(([q, a]) => h('details', {}, h('summary', {}, q), h('p', {}, a)))),
     ),
   );
+  showTally(tally);
+}
+
+const ENOUGH = 1e9;
+let known: Promise<number> | undefined;
+
+/** Fetched only when someone scrolls down, because every request counts towards the free plan. */
+function showTally(tally: HTMLElement) {
+  const fetchIt = async () => {
+    known ??= fetch('/api/hauled')
+      .then((r) => r.json())
+      .then((x) => Number(x.bytes) || 0)
+      .catch(() => 0);
+    const bytes = await known;
+    tally.hidden = bytes < ENOUGH;
+    tally.replaceChildren(h('b', {}, size(bytes)), ' hauled so far');
+  };
+  const seen = () => {
+    removeEventListener('scroll', seen);
+    void fetchIt();
+  };
+  if (known) void fetchIt();
+  else addEventListener('scroll', seen, { passive: true });
 }

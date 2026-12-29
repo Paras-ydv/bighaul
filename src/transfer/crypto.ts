@@ -48,6 +48,45 @@ export async function checkProof(key: Bytes, role: 'guest' | 'host', nonces: Byt
   return crypto.subtle.verify('HMAC', await hmacKey(key), proof, join(enc.encode(role), nonces));
 }
 
+/** A key pair for one visit, for sealing short messages to another device that has announced its public key. */
+export class Envelope {
+  private constructor(
+    private own: CryptoKeyPair,
+    readonly key: string,
+  ) {}
+
+  static async create() {
+    const own = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    return new Envelope(own, toB64(new Uint8Array(await crypto.subtle.exportKey('raw', own.publicKey))));
+  }
+
+  private async shared(theirs: string) {
+    const key = await crypto.subtle.importKey('raw', fromB64(theirs), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    const bits = await crypto.subtle.deriveBits({ name: 'ECDH', public: key }, this.own.privateKey, 256);
+    const base = await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
+    const salt = await sha256([this.key, theirs].sort().join('.'));
+    return crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt, info: enc.encode('haul nearby') },
+      base,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+  }
+  async seal(theirs: string, message: object) {
+    const iv = randomBytes(12);
+    const data = enc.encode(JSON.stringify(message));
+    const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await this.shared(theirs), data);
+    return toB64(join(iv, new Uint8Array(sealed)));
+  }
+  async open(theirs: string, box: string): Promise<unknown> {
+    const b = fromB64(box);
+    const iv = b.slice(0, 12);
+    const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, await this.shared(theirs), b.slice(12));
+    return JSON.parse(new TextDecoder().decode(data));
+  }
+}
+
 /** AES-GCM over an ordered stream. Counters make dropped, repeated or reordered frames fail to open. */
 export class Sealer {
   private out = 0;

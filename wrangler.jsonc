@@ -4,9 +4,18 @@
   "main": "worker/index.ts",
   "compatibility_date": "2026-12-20",
   "observability": { "enabled": false },
-  // Static files are served free and never touch the Worker; only /ws/* does.
-  "assets": { "directory": "dist", "run_worker_first": ["/ws/*"] },
-  "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "Room" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  // Static files are served free and never touch the Worker; only /ws/* and /api/* do.
+  "assets": { "directory": "dist", "run_worker_first": ["/ws/*", "/api/*"] },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOM", "class_name": "Room" },
+      { "name": "LOBBY", "class_name": "Lobby" },
+      { "name": "COUNTER", "class_name": "Counter" },
+    ],
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Room"] },
+    { "tag": "v2", "new_sqlite_classes": ["Lobby", "Counter"] },
+  ],
   "ratelimits": [{ "name": "LIMITER", "namespace_id": "7301", "simple": { "limit": 60, "period": 60 } }],
 }

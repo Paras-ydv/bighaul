@@ -1,13 +1,30 @@
 import { renderSVG } from 'uqr';
+import { forget, hold, remember } from '../files/memory.ts';
 import type { Picked } from '../files/pick.ts';
 import { thumbs } from '../files/thumbs.ts';
-import { Host, type Guest } from '../transfer/host.ts';
+import { Host, type Guest, type Identity } from '../transfer/host.ts';
+import type { Gift } from '../transfer/peer.ts';
 import { alerts, copyButton, fileList, stayAwake } from '../ui/components.ts';
 import { h } from '../ui/dom.ts';
 import { count, duration, percent, size, Speed } from '../ui/format.ts';
 import type { Harbour } from '../ui/harbour.ts';
 import { receipt } from '../ui/receipt.ts';
+import type { Addressee } from './send.ts';
 import type { Form } from './setup.ts';
+
+/** What is remembered about a transfer, in this browser only, so it can continue after the page closes. */
+export interface Unsent extends Identity {
+  id: string;
+  /** The link this page was opened from, if any. */
+  page: string;
+  form: Form;
+  files: { name: string; original: string; size: number; modified: number }[];
+}
+interface Options {
+  to?: Addressee;
+  before?: Unsent;
+  onend: () => void;
+}
 
 /** Opens the link, then shows who is downloading until the sender ends the transfer. */
 export async function sending(
@@ -16,7 +33,7 @@ export async function sending(
   picked: Picked[],
   form: Form,
   say: (text: string) => void,
-  onend: () => void,
+  { to, before, onend }: Options,
 ) {
   const password = form.password.trim();
   const sender = form.sender.trim();
@@ -27,7 +44,27 @@ export async function sending(
     approve: form.approve,
     once: form.once,
   });
-  await host.open();
+  await host.open(before);
+
+  const free = hold(`haul-send-${host.id}`);
+  let kept = false;
+  const keep = (on: boolean) => {
+    kept = on;
+    if (!on) return void forget('sending', host.id);
+    void remember('sending', host.id, {
+      ...host.identity,
+      page: location.hash.startsWith('#ask.') ? location.hash : '',
+      form: { ...form },
+      files: picked.map((p) => ({
+        name: p.name,
+        original: p.original ?? p.name,
+        size: p.file.size,
+        modified: p.file.lastModified,
+      })),
+    } satisfies Omit<Unsent, 'id'>);
+  };
+  host.onidentity = () => kept && keep(true);
+  keep(true);
 
   const summary = `${count(list.length, 'file')}, ${size(host.total)}`;
   const status = h('h1', { role: 'status' });
@@ -119,9 +156,12 @@ export async function sending(
         delivered.add(g);
         harbour.celebrate();
         alert.tell(`Delivered ${size(g.total)}.`);
+        // With everyone served there is nothing left to continue.
+        if (![...host.guests.values()].some((x) => x.state !== 'done' && x.state !== 'looking')) keep(false);
         proof.hidden = false;
         proof.replaceChildren(receipt(g.total, g.endedAt! - (g.startedAt ?? g.endedAt!), true));
       }
+      if (g.state === 'receiving' && !kept) keep(true);
       if (g.state === 'asking' && !asked.has(g.id)) {
         asked.add(g.id);
         alert.tell('Someone wants to download your files.');
@@ -155,6 +195,8 @@ export async function sending(
     removeEventListener('beforeunload', warn);
     awake();
     host.onchange = () => {};
+    keep(false);
+    free();
     host.close();
     onend();
   };
@@ -168,15 +210,29 @@ export async function sending(
       h(
         'p',
         { class: 'soft' },
-        'Keep this page open and your device awake until the files arrive. Closing the page ends the transfer.',
+        'Keep this page open and your device awake until the files arrive. If it closes, open Haul again in this browser to continue.',
       ),
       people,
       proof,
       h('details', { class: 'contents' }, h('summary', {}, summary), fileList(list)),
     ),
-    sharing(host.link, password, `${sender || 'Someone'} is sending you ${summary}.`, alert.button),
+    to
+      ? delivering(to, { link: host.link, sender, count: list.length, size: host.total }, alert.button)
+      : sharing(host.link, password, `${sender || 'Someone'} is sending you ${summary}.`, alert.button),
   );
   scrollTo({ top: 0 });
+}
+
+/** For someone who is already waiting: they get the link by themselves. */
+function delivering(to: Addressee, gift: Gift, alertButton: HTMLElement) {
+  const title = h('h2', { role: 'status' }, `Telling ${to.name}…`);
+  const text = h('p', { class: 'hint' }, `Their page has to be open. If it isn’t, they’ll see this when it is.`);
+  to.ontook = () => {
+    title.textContent = `${to.name} can see your files`;
+    text.textContent = 'The transfer starts when they accept.';
+  };
+  to.deliver(gift);
+  return h('section', { class: 'sheet first' }, title, text, alertButton);
 }
 
 function sharing(address: string, password: string, intro: string, alertButton: HTMLElement) {

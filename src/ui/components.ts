@@ -83,11 +83,11 @@ export function fileList(files: { name: string; size: number }[], { remove, pick
 }
 
 /** Offers a desktop alert for when the transfer ends and this page is in the background. */
-export function alerts() {
+export function alerts(label = 'Notify me when it’s done') {
   const usable =
     'Notification' in window && Notification.permission !== 'denied' && !matchMedia('(pointer: coarse)').matches;
   let on = usable && Notification.permission === 'granted';
-  const button = h('button', { type: 'button', class: 'wide', hidden: !usable || on }, 'Notify me when it’s done');
+  const button = h('button', { type: 'button', class: 'wide', hidden: !usable || on }, label);
   button.onclick = async () => {
     on = (await Notification.requestPermission()) === 'granted';
     button.hidden = true;
@@ -101,6 +101,49 @@ export function alerts() {
         } catch {
           /* not supported here */
         }
+    },
+  };
+}
+
+const LINK = /^https?:\/\/[^/]+\/#([0-9a-f]{32})\.([\w-]{22})$/;
+const MOST = 50;
+
+/** Transfers that other people have offered. Each opens in its own tab, so this page can keep listening. */
+export function incoming(empty: string) {
+  const seen = new Set<string>();
+  const nothing = h('p', { class: 'hint' }, empty);
+  const list = h('ul', { class: 'devices' });
+  return {
+    el: h('div', {}, nothing, list),
+    /** False if it was already there or isn't a transfer. */
+    add(gift: { link: string; count: number; size: number }, name: string) {
+      const parts = String(gift.link).match(LINK);
+      if (!parts || seen.has(parts[1]) || seen.size >= MOST) return false;
+      seen.add(parts[1]);
+      nothing.hidden = true;
+      const row = h(
+        'li',
+        {},
+        h(
+          'span',
+          {},
+          h('b', {}, name.slice(0, 110)),
+          h('small', {}, `${count(Number(gift.count) || 0, 'file')}, ${size(Number(gift.size) || 0)}`),
+        ),
+        h(
+          'a',
+          {
+            // Always this site, whatever the message said.
+            href: `/#${parts[1]}.${parts[2]}`,
+            target: '_blank',
+            class: 'button primary',
+            onclick: (e: MouseEvent) => (e.currentTarget as HTMLElement).classList.remove('primary'),
+          },
+          'See files',
+        ),
+      );
+      list.prepend(row);
+      return true;
     },
   };
 }

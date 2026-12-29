@@ -1,15 +1,27 @@
 import { DEFAULT_TITLE } from '../config.ts';
+import { forget, heldElsewhere, recallAll } from '../files/memory.ts';
 import { cleanNames } from '../files/names.ts';
 import { fromDrop, fromInput, fromPaste, MAX_FILES, merge, type Picked } from '../files/pick.ts';
 import { newPassword } from '../transfer/password.ts';
+import type { Gift } from '../transfer/peer.ts';
 import { h } from '../ui/dom.ts';
+import { count, size } from '../ui/format.ts';
 import { Harbour } from '../ui/harbour.ts';
 import { home } from './home.ts';
-import { sending } from './sending.ts';
+import { sending, type Unsent } from './sending.ts';
 import { setup, type Form } from './setup.ts';
 
+/** Someone who is waiting for files, so there is no need to share a link. */
+export interface Addressee {
+  name: string;
+  note?: string;
+  /** Tells them where the files are. Called again if they come back after being away. */
+  deliver: (gift: Gift) => void;
+  ontook?: () => void;
+}
+
 /** The sender's side: home, then setting up, then sending. */
-export function send(app: HTMLElement) {
+export function send(app: HTMLElement, to?: Addressee) {
   const harbour = new Harbour();
   const below = h('div');
   const notice = h('p', { class: 'notice', role: 'alert', hidden: true });
@@ -20,15 +32,18 @@ export function send(app: HTMLElement) {
 
   let picked: Picked[] = [];
   let live = false;
+  let unsent: Unsent | undefined;
+  let continuing = false;
   // The setup step has its own history entry, so the browser's back and forward buttons work.
   const settingUp = () => history.state === 'setup';
-  const form: Form = {
+  const newForm = (): Form => ({
     sender: localStorage.getItem('haul.name') ?? '',
     note: '',
-    password: newPassword(),
+    password: to ? '' : newPassword(),
     approve: false,
     once: false,
-  };
+  });
+  let form = newForm();
 
   const files = h('input', { type: 'file', multiple: true, hidden: true, id: 'files' });
   const folder = h('input', { type: 'file', hidden: true, id: 'folder' });
@@ -47,6 +62,7 @@ export function send(app: HTMLElement) {
 
   function add(more: Picked[]) {
     if (live || !more.length) return;
+    if (continuing) return again(more);
     const next = merge(settingUp() ? picked : [], more);
     if (next.length > MAX_FILES)
       return say(`One transfer can hold ${MAX_FILES.toLocaleString()} files. Zip the folder and send the ZIP instead.`);
@@ -56,14 +72,42 @@ export function send(app: HTMLElement) {
     show();
   }
 
+  async function start(before?: Unsent) {
+    live = true;
+    try {
+      await sending(harbour, below, picked, form, say, {
+        to,
+        before,
+        onend: () => {
+          live = false;
+          picked = [];
+          form = newForm();
+          document.title = DEFAULT_TITLE;
+          say('');
+          if (settingUp()) history.back();
+          else show();
+        },
+      });
+      say('');
+    } catch (e) {
+      live = false;
+      say(`The link could not be created. ${(e as Error).message}`);
+      throw e;
+    }
+  }
+
   function show() {
     if (!picked.length || !settingUp()) {
       harbour.welcome();
-      return home(harbour, below, choose);
+      if (to) greet(to);
+      else home(harbour, below, choose);
+      if (unsent) harbour.over.prepend(reminder(unsent));
+      return;
     }
-    harbour.crossing('You', 'Them');
+    harbour.crossing('You', to?.name ?? 'Them');
     harbour.load(picked.map((p) => p.file.size));
     setup(below, picked, form, {
+      to: to?.name,
       choose,
       back: () => history.back(),
       remove: (i) => {
@@ -71,25 +115,118 @@ export function send(app: HTMLElement) {
         if (!picked.length) history.back();
         else show();
       },
-      start: async () => {
-        live = true;
-        try {
-          await sending(harbour, below, picked, form, say, () => {
-            live = false;
-            picked = [];
-            form.password = newPassword();
-            document.title = DEFAULT_TITLE;
-            say('');
-            history.back();
-          });
-          say('');
-        } catch (e) {
-          live = false;
-          say(`The link could not be created. ${(e as Error).message}`);
-          throw e;
-        }
-      },
+      start: () => start(),
     });
+  }
+
+  function greet(who: Addressee) {
+    below.replaceChildren();
+    harbour.over.replaceChildren(
+      h('h1', {}, `Send files to ${who.name}`),
+      who.note ? h('blockquote', {}, who.note) : '',
+      h('p', {}, 'Files go from your browser to theirs. No account, and nothing stored.'),
+      h(
+        'div',
+        { class: 'row' },
+        h('button', { type: 'button', class: 'primary', onclick: choose.files }, 'Choose files'),
+        choose.folder && h('button', { type: 'button', onclick: choose.folder }, 'Choose a folder'),
+      ),
+    );
+  }
+
+  const describe = (u: Unsent) => `${count(u.files.length, 'file')}, ${size(u.files.reduce((n, f) => n + f.size, 0))}`;
+
+  function reminder(u: Unsent) {
+    return h(
+      'section',
+      { class: 'reminder' },
+      h('p', {}, h('b', {}, 'You have an unfinished transfer. '), describe(u)),
+      h(
+        'div',
+        { class: 'row' },
+        h('button', { type: 'button', class: 'primary', onclick: () => askAgain(u) }, 'Continue it'),
+        h(
+          'button',
+          {
+            type: 'button',
+            onclick: () => {
+              void forget('sending', u.id);
+              unsent = undefined;
+              show();
+            },
+          },
+          'Forget it',
+        ),
+      ),
+    );
+  }
+
+  /** Browsers don't let a page reopen files by itself, so they have to be chosen once more. */
+  function askAgain(u: Unsent) {
+    continuing = true;
+    picked = [];
+    below.replaceChildren();
+    const names = u.files.slice(0, 5).map((f) => f.name);
+    if (u.files.length > 5) names.push(`and ${count(u.files.length - 5, 'more file')}`);
+    harbour.over.replaceChildren(
+      h('h1', {}, 'Choose the same files again'),
+      h('p', {}, 'Haul never copies your files, so your browser needs you to pick them again. Then it continues.'),
+      h('p', { class: 'names' }, names.join(', ')),
+      h(
+        'div',
+        { class: 'row' },
+        h('button', { type: 'button', class: 'primary', onclick: choose.files }, 'Choose files'),
+        choose.folder && h('button', { type: 'button', onclick: choose.folder }, 'Choose a folder'),
+        h(
+          'button',
+          {
+            type: 'button',
+            onclick: () => {
+              continuing = false;
+              picked = [];
+              say('');
+              show();
+            },
+          },
+          'Not now',
+        ),
+      ),
+    );
+  }
+
+  function again(more: Picked[]) {
+    const u = unsent!;
+    picked = merge(picked, more);
+    const base = (name: string) => name.slice(name.lastIndexOf('/') + 1);
+    const unused = new Set(picked);
+    const found = u.files.map((f) => {
+      const same = [...unused].filter(
+        (p) => p.file.size === f.size && p.file.lastModified === f.modified && base(p.name) === base(f.original),
+      );
+      const best = same.find((p) => p.name === f.original) ?? same[0];
+      if (best) unused.delete(best);
+      return best;
+    });
+    const missing = u.files.filter((_, i) => !found[i]);
+    if (missing.length)
+      return say(
+        missing.length === u.files.length
+          ? 'Those are different files, or they have changed since. Choose the ones from the unfinished transfer.'
+          : `Still missing: ${missing
+              .slice(0, 3)
+              .map((f) => f.name)
+              .join(', ')}${missing.length > 3 ? ` and ${count(missing.length - 3, 'more file')}` : ''}.`,
+      );
+    say('');
+    continuing = false;
+    unsent = undefined;
+    picked = u.files.map((f, i) => ({ name: f.name, file: found[i]!.file, original: f.original }));
+    form = u.form;
+    if (!settingUp()) history.pushState('setup', '');
+    harbour.crossing('You', to?.name ?? 'Them');
+    harbour.load(picked.map((p) => p.file.size));
+    below.replaceChildren();
+    void start(u).catch(() => {});
   }
 
   addEventListener('popstate', () => {
@@ -98,6 +235,7 @@ export function send(app: HTMLElement) {
       if (!settingUp()) history.pushState('setup', '');
       return;
     }
+    continuing = false;
     say('');
     show();
   });
@@ -132,4 +270,14 @@ export function send(app: HTMLElement) {
   });
 
   show();
+  void (async () => {
+    // A transfer for one addressee can only be continued from their link.
+    const here = location.hash.startsWith('#ask.') ? location.hash : '';
+    for (const u of await recallAll<Unsent>('sending')) {
+      if (u.page !== here || (await heldElsewhere(`haul-send-${u.id}`))) continue;
+      if (live || picked.length || continuing) return;
+      unsent = u;
+      return show();
+    }
+  })();
 }

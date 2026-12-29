@@ -17,9 +17,11 @@ interface Actions {
   back: () => void;
   remove: (i: number) => void;
   start: () => Promise<void>;
+  /** Who the files are for, when that is already known. */
+  to?: string;
 }
 
-export function setup(below: HTMLElement, picked: Picked[], form: Form, { choose, back, remove, start }: Actions) {
+export function setup(below: HTMLElement, picked: Picked[], form: Form, { choose, back, remove, start, to }: Actions) {
   const total = picked.reduce((n, p) => n + p.file.size, 0);
   const sender = h('input', { id: 'sender', maxLength: 60, value: form.sender, autocomplete: 'name' });
   const note = h('textarea', { id: 'note', maxLength: 500, rows: 2, value: form.note });
@@ -43,18 +45,19 @@ export function setup(below: HTMLElement, picked: Picked[], form: Form, { choose
       once: once.checked,
     });
   };
-  const go = h('button', { type: 'submit', class: 'primary wide' }, 'Create link');
+  const label = to ? `Send to ${to}` : 'Create link';
+  const go = h('button', { type: 'submit', class: 'primary wide' }, label);
   const submit = async (e: Event) => {
     e.preventDefault();
     keep();
     localStorage.setItem('haul.name', form.sender.trim());
     go.disabled = true;
-    go.textContent = 'Creating link…';
+    go.textContent = to ? 'Sending…' : 'Creating link…';
     try {
       await start();
     } catch {
       go.disabled = false;
-      go.textContent = 'Create link';
+      go.textContent = label;
     }
   };
   const check = (input: HTMLInputElement, title: string, text: string) =>
@@ -87,31 +90,32 @@ export function setup(below: HTMLElement, picked: Picked[], form: Form, { choose
       { class: 'sheet', oninput: keep, onsubmit: submit },
       h('div', { class: 'field' }, h('label', { htmlFor: 'sender' }, 'Your name (optional)'), sender),
       h('div', { class: 'field' }, h('label', { htmlFor: 'note' }, 'Message (optional)'), note),
-      h(
-        'div',
-        { class: 'field' },
-        h('label', { htmlFor: 'password' }, 'Password'),
+      !to &&
         h(
           'div',
-          { class: 'join' },
-          password,
+          { class: 'field' },
+          h('label', { htmlFor: 'password' }, 'Password'),
           h(
-            'button',
-            {
-              type: 'button',
-              ariaLabel: 'Make a new password',
-              onclick: () => {
-                password.value = newPassword();
-                keep();
+            'div',
+            { class: 'join' },
+            password,
+            h(
+              'button',
+              {
+                type: 'button',
+                ariaLabel: 'Make a new password',
+                onclick: () => {
+                  password.value = newPassword();
+                  keep();
+                },
               },
-            },
-            'New',
+              'New',
+            ),
           ),
+          h('p', { class: 'hint' }, 'Clear this to let anyone with the link download.'),
         ),
-        h('p', { class: 'hint' }, 'Clear this to let anyone with the link download.'),
-      ),
-      check(approve, 'Ask me before each download', 'You approve every person yourself.'),
-      check(once, 'Only one person can download', 'The link stops working for everyone else.'),
+      !to && check(approve, 'Ask me before each download', 'You approve every person yourself.'),
+      !to && check(once, 'Only one person can download', 'The link stops working for everyone else.'),
       go,
     ),
   );

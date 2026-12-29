@@ -9,7 +9,17 @@ export const enum Frame {
   Sealed,
   Restart,
 }
-export type RoomEvent = { t: 'join' | 'leave'; id: number } | { t: 'host'; on: boolean };
+export interface Device {
+  id: number;
+  name: string;
+  kind: string;
+  key: string;
+}
+export type RoomEvent =
+  | { t: 'join' | 'leave'; id: number }
+  | { t: 'host'; on: boolean }
+  | { t: 'devices'; you: number; list: Device[] }
+  | { t: 'from'; id: number; box: string };
 
 /** Self-healing WebSocket to the room. */
 export class RoomSocket {
@@ -26,11 +36,16 @@ export class RoomSocket {
     if (this.retry) this.connect();
   };
 
+  // A page that is left may be kept frozen with its connection open, and would seem to be here still.
+  // If it is shown again, the usual retry reconnects it.
+  private leave = () => this.ws?.close(1000);
+
   constructor(
     private room: string,
     private token?: string,
   ) {
     addEventListener('online', this.wake);
+    addEventListener('pagehide', this.leave);
     this.connect();
   }
 
@@ -82,11 +97,17 @@ export class RoomSocket {
     this.ws.send(join(head, payload));
   }
 
+  /** Says something to the room itself, which can read it. */
+  tell(message: object) {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(message));
+  }
+
   close() {
     this.closed = true;
     clearInterval(this.beat);
     clearTimeout(this.retry);
     removeEventListener('online', this.wake);
+    removeEventListener('pagehide', this.leave);
     this.ws?.close(1000);
   }
 }

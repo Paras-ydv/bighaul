@@ -1,9 +1,12 @@
-import { checkProof, join, prove, randomBytes, Sealer, sha256, toB64, toHex, transferKey } from './crypto.ts';
-import { Peer, type Manifest, type Message, type Pipe } from './peer.ts';
+import { checkProof, fromB64, join, prove, randomBytes, Sealer, sha256, toB64, toHex, transferKey } from './crypto.ts';
+import { Peer, type Gift, type Manifest, type Message, type Pipe } from './peer.ts';
+import { canPack, Packer } from './pack.ts';
+import { compare } from './same.ts';
 import { Frame, RoomSocket } from './room.ts';
 
 type Bytes = Uint8Array<ArrayBuffer>;
 const BLOCK = 4 * 1024 ** 2;
+const AHEAD = 3; // blocks prepared while one is sent
 const MAX_WRONG = 20;
 
 export interface Guest {
@@ -22,6 +25,14 @@ export interface Rules {
   once: boolean;
 }
 
+/** What it takes to open the same link again after the page was closed. */
+export interface Identity {
+  token: string;
+  secret: Bytes;
+  approved: string[];
+  taker?: string;
+}
+
 /** Offers files from this browser to whoever opens the link and knows the password. */
 export class Host {
   onchange: () => void = () => {};
@@ -30,8 +41,16 @@ export class Host {
   online = false;
   link = '';
   wrong = 0;
+  /** Someone answered a request for files. */
+  ongive: (id: number, gift: Gift) => void = () => {};
+  /** Something worth remembering changed. */
+  onidentity: () => void = () => {};
   readonly approved = new Set<string>();
+  id = '';
   private taker?: string;
+  private token = '';
+  private secret!: Bytes;
+  private returned = 0;
   private room!: RoomSocket;
   private key!: Bytes;
   private sessions = new Map<number, Session>();
@@ -46,12 +65,22 @@ export class Host {
     this.total = files.reduce((n, f) => n + f.size, 0);
   }
 
-  async open() {
-    const secret = randomBytes(16);
-    const token = toB64(randomBytes(24));
-    const room = toHex(await sha256(token)).slice(0, 32);
+  get identity(): Identity {
+    return { token: this.token, secret: this.secret, approved: [...this.approved], taker: this.taker };
+  }
+
+  /** Opens a new link, or the one from an earlier visit. */
+  async open(before?: Identity) {
+    const secret = (this.secret = before?.secret ?? randomBytes(16));
+    const token = (this.token = before?.token ?? toB64(randomBytes(24)));
+    const room = (this.id = toHex(await sha256(token)).slice(0, 32));
+    if (before) {
+      for (const who of before.approved) this.approved.add(who);
+      this.taker = before.taker;
+      this.returned = Date.now();
+    }
     this.key = await transferKey(secret, this.password);
-    this.link = `${location.origin}/#${room}.${toB64(secret)}`;
+    this.link = `${location.origin}/#${this.manifest.ask ? 'ask.' : ''}${room}.${toB64(secret)}`;
     this.room = new RoomSocket(room, token);
     this.room.onstate = (online, replaced) => {
       this.online = online;
@@ -91,15 +120,20 @@ export class Host {
     if (!this.rules.once || !this.taker || this.taker === who) return false;
     const g = [...this.guests.values()].find((x) => x.who === this.taker);
     // Someone who dropped off gets a minute to come back.
-    return !!g && !(g.state === 'stopped' && Date.now() - g.endedAt! > 60_000);
+    if (!g) return Date.now() - this.returned < 60_000;
+    return !(g.state === 'stopped' && Date.now() - g.endedAt! > 60_000);
   }
   claim(who: string) {
     this.taker = who;
+    this.onidentity();
   }
 
   answer(id: number, yes: boolean) {
     const who = this.guests.get(id)?.who;
-    if (yes && who) this.approved.add(who);
+    if (yes && who) {
+      this.approved.add(who);
+      this.onidentity();
+    }
     this.sessions.get(id)?.answer(yes);
   }
 
@@ -170,13 +204,17 @@ class Session {
         this.wake();
       } else if (m.t === 'get' && Number.isSafeInteger(m.from) && m.from >= 0 && guest.state !== 'receiving')
         this.asked(m, via, guest);
+      else if (m.t === 'have') this.learn(m.file, m.part);
       else if (m.t === 'done') {
         Object.assign(guest, { state: 'done', at: guest.total, endedAt: Date.now() });
+      } else if (m.t === 'give') {
+        this.host.ongive(this.id, m);
+        via.json({ t: 'took' });
       } else if (m.t === 'bye') this.host.drop(this.id);
       this.host.onchange();
     };
     peer.relay.json({ t: 'manifest', ...this.host.manifest });
-    void peer.offer();
+    if (!this.host.manifest.ask) void peer.offer();
   }
 
   private allow?: () => void;
@@ -202,7 +240,8 @@ class Session {
       guest.state = 'receiving';
       guest.startedAt ??= Date.now();
       this.acked = m.from;
-      void this.stream(via, files, m.from);
+      const outlines = this.host.files.map((_, i) => this.theirs.get(i)).filter((_, i) => !only || only.has(i));
+      void this.stream(via, files, m.from, outlines, !!m.packs && canPack);
     };
     if (!this.host.rules.approve || this.host.approved.has(m.who)) return this.allow();
     guest.state = 'asking';
@@ -218,42 +257,84 @@ class Session {
     this.host.onchange();
   }
 
+  private theirs = new Map<number, Bytes>();
+  private learn(file: number, part: string) {
+    const f = this.host.files[file];
+    const known = this.theirs.get(file) ?? new Uint8Array();
+    if (!f || typeof part !== 'string' || known.length > 16e6) return;
+    this.theirs.set(file, join(known, fromB64(part)));
+  }
+
+  /** Reads a block and works out the least that has to be sent of it. */
+  private async prepare(file: File, at: number, end: number, theirs?: Bytes, packer?: Packer) {
+    const block = new Uint8Array(await file.slice(at, end).arrayBuffer());
+    if (block.length !== end - at) throw new Error('The file has changed');
+    const runs = theirs ? await compare(block, at, theirs) : [{ from: 0, to: block.length, same: false }];
+    return Promise.all(
+      runs.map(async ({ from, to, same }) => {
+        if (same) return { size: to - from, same };
+        const b = from || to < block.length ? block.slice(from, to) : block;
+        return { size: b.length, b, packed: await packer?.pack(b) };
+      }),
+    );
+  }
+
   /** Sends every byte from `from` onwards, never more than one window ahead of what was saved. */
-  private async stream(pipe: Pipe, files: File[], from: number) {
+  private async stream(pipe: Pipe, files: File[], from: number, outlines: (Bytes | undefined)[], packs: boolean) {
+    const packer = packs ? new Packer() : undefined;
     let sent = from;
     let base = 0;
-    for (const file of files) {
-      const start = Math.max(0, from - base);
-      base += file.size;
-      if (start >= file.size) continue;
-      const read = (at: number) => {
-        const block = at < file.size ? file.slice(at, at + BLOCK).arrayBuffer() : undefined;
-        block?.catch(() => {}); // reported when awaited
-        return block;
-      };
-      let next = read(start);
-      for (let at = start; at < file.size; at += BLOCK) {
-        let block: Bytes;
-        const reading = next!;
-        next = read(at + BLOCK); // read ahead while this block is sent
-        try {
-          block = new Uint8Array(await reading);
-        } catch {
-          const why = `“${file.name}” can no longer be read. It may have been moved, renamed or changed.`;
-          pipe.json({ t: 'bye', why });
-          this.host.onerror(why);
-          return;
-        }
-        for (let i = 0; i < block.length;) {
-          while (!this.closed && sent - this.acked >= pipe.window) await new Promise<void>((r) => (this.wake = r));
-          await pipe.drained();
-          if (this.closed) return;
-          const chunk = block.subarray(i, i + pipe.chunk);
-          pipe.data(sent, chunk);
-          sent += chunk.length;
-          i += chunk.length;
+    const room = async () => {
+      while (!this.closed && sent - this.acked >= pipe.window) await new Promise<void>((r) => (this.wake = r));
+      await pipe.drained();
+      return !this.closed;
+    };
+    try {
+      for (const [n, file] of files.entries()) {
+        let at = Math.max(0, from - base);
+        base += file.size;
+        const ahead: ReturnType<Session['prepare']>[] = [];
+        for (;;) {
+          while (ahead.length < AHEAD && at < file.size) {
+            // Blocks start at multiples of their size, so that hashes line up.
+            const end = Math.min(file.size, (Math.floor(at / BLOCK) + 1) * BLOCK);
+            const theirs = at % BLOCK ? undefined : outlines[n];
+            const block = this.prepare(file, at, end, theirs, packer);
+            block.catch(() => {}); // reported when awaited
+            ahead.push(block);
+            at = end;
+          }
+          const next = ahead.shift();
+          if (!next) break;
+          let runs;
+          try {
+            runs = await next;
+          } catch {
+            const why = `“${file.name}” can no longer be read. It may have been moved, renamed or changed.`;
+            pipe.json({ t: 'bye', why });
+            this.host.onerror(why);
+            return;
+          }
+          for (const { size, b, packed } of runs) {
+            if (!b) {
+              if (!(await room())) return;
+              pipe.json({ t: 'same', at: sent, size });
+            } else {
+              const from = packed ?? b;
+              for (let i = 0; i < from.length;) {
+                if (!(await room())) return;
+                const chunk = from.subarray(i, i + pipe.chunk);
+                if (packed) pipe.packed(sent, size, packed.length, i, chunk);
+                else pipe.data(sent + i, chunk);
+                i += chunk.length;
+              }
+            }
+            sent += size;
+          }
         }
       }
+    } finally {
+      packer?.close();
     }
   }
 

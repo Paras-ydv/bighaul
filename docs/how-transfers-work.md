@@ -33,10 +33,42 @@ keeps memory use low when a disk is slow.
 
 If WebRTC can't connect, sealed chunks go through the room's WebSocket instead.
 
+## Sending less (`src/transfer/pack.ts`, `src/transfer/same.ts`)
+
+Most of a transfer's time is spent on the network, so the sender leaves out what it can. Both ideas come from
+[rsync](https://github.com/RsyncProject/rsync). No code does: rsync is GPL and Haul is MIT.
+
+- **Compression.** Files are read in 4 MiB blocks. The sender tries a 128 KiB sample of each block, and compresses the
+  block only if the sample gets at least 10% smaller. Text, code and spreadsheets shrink a lot. Photos, videos and
+  archives don't, and are sent as they are. The format is `deflate-raw`, the best one that browsers' own
+  `CompressionStream` could make when this was measured in December 2026. Two background threads do the work.
+- **Updating.** If the chosen folder already has files with the same names, the recipient can update them. Their browser
+  sends a hash of every megabyte, and the sender leaves out the megabytes that match. rsync also finds data that has
+  moved within a file. Haul doesn't, so adding a byte at the start of a file means sending all of it.
+
+A file being updated stays as it was until the new version is complete, so stopping never leaves a mix of the two.
+
+The recipient says whether it understands compressed blocks, so different versions of Haul can work together.
+
 ## Resuming
 
 The recipient keeps count of the bytes it has saved. After a dropped connection both sides rejoin the room, prove the
-key again, and the sender continues from that count. The count lives in the page, so reloading starts over.
+key again, and the sender continues from that count.
+
+### After a page was closed
+
+Each browser remembers what it needs in its own IndexedDB (`src/files/memory.ts`), for up to a week. File contents are
+never copied there.
+
+- **The sender** keeps the link's token, secret, password and the list of files. A page can't reopen files by itself, so
+  the sender chooses them again. They must have the same names, sizes and dates. The link stays the same.
+- **The recipient** keeps the key, the chosen folder or file, and which file was being written. Files are written from
+  start to end, so the size on the disk is how far it got. This only works when Haul writes to the disk itself, not for
+  ZIPs or normal downloads. An update is compared again instead, starting with the file it had reached.
+
+Chrome keeps what a page wrote only when the file is closed, and checks the whole file each time, at about 5 seconds a
+gigabyte. So Haul closes the file when the page is being closed, which Chrome completes in the background. It also does
+so now and then during the transfer, for crashes, using at most about a tenth of the time.
 
 ## Saving (`src/files/sinks.ts`)
 
@@ -44,7 +76,26 @@ key again, and the sender continues from that count. The count lives in the page
 - **Other browsers** use a normal download, fed by a service worker (`public/sw.js`). Several files become one ZIP,
   written as it arrives. The ZIP isn't compressed, so its exact size is known at the start.
 
-## The room (`worker/index.ts`)
+## The room (`worker/room.ts`)
 
 One room serves one link and up to 16 recipients. It passes messages along, writes nothing to storage, and sleeps when
 nobody is talking.
+
+## Asking for files (`src/pages/request.ts`, `src/pages/give.ts`)
+
+`https://…/#ask.<room>.<secret>`
+
+The person asking opens a room, as a sender would, with no files in it. Someone who opens the link starts an ordinary
+transfer of their own and passes its link back through that room, sealed. Everything after that is a normal transfer.
+
+## Nearby devices (`src/transfer/nearby.ts`, `worker/lobby.ts`)
+
+Devices that open the page join a lobby named after the hash of their IPv4 address, or of the first half of their IPv6
+address. Each announces a made-up name and a public key. Links are sealed for one device with ECDH and AES-GCM.
+
+A device using IPv4 and one using IPv6 won't see each other, even on the same Wi-Fi.
+
+## The total (`worker/counter.ts`)
+
+When a transfer finishes, the recipient's browser tells the room how many bytes it received. The room caps what one
+connection can add and passes it to a counter, which stores only the sum.

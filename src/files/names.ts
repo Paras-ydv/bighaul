@@ -1,5 +1,5 @@
 /** Makes names safe to save and unique, whoever they came from. */
-export function cleanNames<T extends { name: string }>(files: T[]): T[] {
+export function cleanNames<T extends { name: string }>(files: T[]): (T & { original: string })[] {
   const seen = new Set<string>();
   return files.map((f) => {
     const path =
@@ -15,6 +15,6 @@ export function cleanNames<T extends { name: string }>(files: T[]): T[] {
     let name = path;
     for (let i = 1; seen.has(name.toLowerCase()); i++) name = `${path.slice(0, cut)} (${i})${path.slice(cut)}`;
     seen.add(name.toLowerCase());
-    return { ...f, name };
+    return { ...f, original: (f as { original?: string }).original ?? f.name, name };
   });
 }

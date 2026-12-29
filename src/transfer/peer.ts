@@ -1,3 +1,4 @@
+import { inflate } from './pack.ts';
 import { join, type Sealer } from './crypto.ts';
 import { Frame, type RoomSocket } from './room.ts';
 
@@ -12,15 +13,29 @@ export interface Manifest {
   sender: string;
   note: string;
   files: Item[];
+  /** Set when this isn't an offer but a request for files. */
+  ask?: boolean;
+}
+/** Tells someone who is waiting for files where to get them. */
+export interface Gift {
+  link: string;
+  sender: string;
+  count: number;
+  size: number;
 }
 export type Message =
   | ({ t: 'manifest' } & Manifest)
   | { t: 'sdp'; k: number; sdp: RTCSessionDescriptionInit }
   | { t: 'ice'; k: number; ice: RTCIceCandidateInit }
-  | { t: 'get'; from: number; who: string; only?: number[] } // byte offset into the chosen files laid end to end
+  // `from` is a byte offset into the chosen files laid end to end. `packs`: compressed blocks are welcome.
+  | { t: 'get'; from: number; who: string; only?: number[]; packs?: boolean }
+  | { t: 'have'; file: number; part: string } // hashes of a file the recipient already has, see same.ts
+  | { t: 'same'; at: number; size: number } // instead of data
   | { t: 'wait' } // the sender has to approve first
   | { t: 'ack'; at: number }
   | { t: 'done' }
+  | ({ t: 'give' } & Gift)
+  | { t: 'took' }
   | { t: 'bye'; why?: string };
 
 /** One way of moving bytes to the other browser. */
@@ -32,6 +47,8 @@ export interface Pipe {
   json(m: Message): void;
   /** `at` is the bytes' offset into all files laid end to end. */
   data(at: number, b: Bytes): void;
+  /** A piece of a compressed block. The whole block starts at `at` and unpacks to `size` bytes. */
+  packed(at: number, size: number, length: number, from: number, b: Bytes): void;
   /** Resolves when there is room to send more. */
   drained(): Promise<void> | undefined;
 }
@@ -47,6 +64,18 @@ const tagged = (at: number, b: Bytes) => {
   new DataView(head.buffer).setFloat64(0, at);
   return join(head, b);
 };
+// A negative offset marks a piece of a compressed block.
+const PACKED = 20;
+const packedPiece = (at: number, size: number, length: number, from: number, b: Bytes) => {
+  const head = new Uint8Array(PACKED);
+  const v = new DataView(head.buffer);
+  v.setFloat64(0, -1 - at);
+  v.setUint32(8, size);
+  v.setUint32(12, length);
+  v.setUint32(16, from);
+  return join(head, b);
+};
+const LARGEST_BLOCK = 8 * 1024 ** 2;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -80,6 +109,7 @@ export class Peer {
       window: 6 * KiB * KiB, // held in the room's memory at most, across the two hops
       json: (m) => this.seal(0, enc.encode(JSON.stringify(m))),
       data: (at, b) => this.seal(1, tagged(at, b)),
+      packed: (...p) => this.seal(1, packedPiece(...p)),
       drained: () => undefined,
     };
   }
@@ -114,7 +144,29 @@ export class Peer {
   }
 
   private arrived(b: Bytes) {
-    this.ondata(new DataView(b.buffer, b.byteOffset).getFloat64(0), b.subarray(8));
+    const v = new DataView(b.buffer, b.byteOffset);
+    const at = v.getFloat64(0);
+    if (at >= 0) return this.ondata(at, b.subarray(8));
+    this.collect(-1 - at, v.getUint32(8), v.getUint32(12), v.getUint32(16), b.subarray(PACKED));
+  }
+
+  private blocks = new Map<number, { b: Bytes; left: number }>();
+  /** Puts a compressed block together and unpacks it. */
+  private collect(at: number, size: number, length: number, from: number, piece: Bytes) {
+    let block = this.blocks.get(at);
+    if (!block) {
+      if (size > LARGEST_BLOCK || length > size || this.blocks.size > 64) return this.lost();
+      this.blocks.set(at, (block = { b: new Uint8Array(length), left: length }));
+    }
+    if (from + piece.length > block.b.length) return this.lost();
+    block.b.set(piece, from);
+    block.left -= piece.length;
+    if (block.left > 0) return;
+    this.blocks.delete(at);
+    inflate(block.b, size).then(
+      (b) => this.closed || this.ondata(at, b),
+      () => this.lost(),
+    );
   }
 
   private connection(k: number) {
@@ -139,7 +191,7 @@ export class Peer {
       this.opened.add(k);
       this.lanes.push(dc);
       const max = this.pcs[k].sctp?.maxMessageSize || 64 * KiB;
-      const chunk = Math.min(256 * KiB, max) - 8;
+      const chunk = Math.min(256 * KiB, max) - PACKED;
       if (this.directPipe) this.directPipe.chunk = Math.min(this.directPipe.chunk, chunk);
       else this.directPipe = this.striped(chunk);
       this.settle();
@@ -168,6 +220,7 @@ export class Peer {
       window: 32 * KiB * KiB,
       json: (m) => send(this.lanes[0], JSON.stringify(m)),
       data: (at, b) => send(freest(), tagged(at, b)),
+      packed: (...p) => send(freest(), packedPiece(...p)),
       drained: () => {
         if (this.closed || freest().bufferedAmount < HIGH) return undefined;
         return new Promise((resolve) => {

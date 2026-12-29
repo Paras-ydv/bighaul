@@ -15,7 +15,8 @@ agree on the approach.
 
 ## What to keep in mind
 
-- **Nothing is stored.** The room must never write files, names or links to storage or logs.
+- **No files are stored.** The server must never write files, names or links to storage or logs. Its only stored value is
+  the total number of bytes sent. What a browser needs to continue a transfer stays in that browser.
 - **The server can't read anything.** Names, previews and relayed data are encrypted before they leave the browser.
 - **Memory stays flat.** Never hold a whole file in memory. Transfers can be larger than the computer's RAM.
 - **Few dependencies.** The site ships one font and one QR code library. Please discuss new ones first.

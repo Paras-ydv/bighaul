@@ -32,15 +32,22 @@ const browser = await puppeteer.launch({
 });
 
 /** Runs in the page before its scripts: records connections and replaces the native save dialogs. */
-function instrument({ relay, save, breakAt }) {
+function instrument({ relay, save, breakAt, slow, jumpAt, human }) {
+  if (human) Object.defineProperty(navigator, 'webdriver', { get: () => false });
   globalThis.__sockets = [];
   globalThis.__rtc = [];
   globalThis.__writes = 0;
+  globalThis.__bytes = 0;
+  globalThis.__sent = 0;
   const WS = WebSocket;
   globalThis.WebSocket = class extends WS {
     constructor(...a) {
       super(...a);
       __sockets.push(this);
+    }
+    send(m) {
+      __sent += m.byteLength ?? 0;
+      super.send(m);
     }
   };
   if (relay) delete globalThis.RTCPeerConnection;
@@ -53,11 +60,30 @@ function instrument({ relay, save, breakAt }) {
       }
     };
   }
+  if (slow) {
+    // Reading each 4 MB block takes this long, like a slower connection.
+    const { arrayBuffer } = Blob.prototype;
+    Blob.prototype.arrayBuffer = async function () {
+      await new Promise((r) => setTimeout(r, slow));
+      return arrayBuffer.call(this);
+    };
+  }
   if (save === 'browser') {
     delete window.showSaveFilePicker;
     delete window.showDirectoryPicker;
     return;
   }
+  const { write } = FileSystemWritableFileStream.prototype;
+  FileSystemWritableFileStream.prototype.write = async function (b) {
+    await write.call(this, b);
+    __bytes += b.length;
+    if (++__writes === breakAt) globalThis.__break();
+    if (jumpAt && __bytes >= jumpAt) {
+      jumpAt = 0;
+      const { now } = Date;
+      Date.now = () => now() + 600_000; // long enough ago to save progress
+    }
+  };
   if (save === 'folder') {
     // Like Chrome, refuse to touch the folder until the page has asked for permission.
     window.showDirectoryPicker = async () => {
@@ -73,22 +99,8 @@ function instrument({ relay, save, breakAt }) {
     };
     return;
   }
-  window.showSaveFilePicker = async () => {
-    const file = await (await navigator.storage.getDirectory()).getFileHandle('out', { create: true });
-    return {
-      createWritable: async () => {
-        const w = await file.createWritable();
-        return {
-          write: async (b) => {
-            await w.write(b);
-            if (++__writes === breakAt) globalThis.__break();
-          },
-          close: () => w.close(),
-          abort: () => w.abort(),
-        };
-      },
-    };
-  };
+  window.showSaveFilePicker = async () =>
+    (await navigator.storage.getDirectory()).getFileHandle('out', { create: true });
   globalThis.__break = () => {
     for (const s of __sockets) s.close();
     for (const r of __rtc) r.close();
@@ -119,17 +131,20 @@ async function transfer({
   accept,
   rules = [],
   before,
+  slow,
+  ...how
 }) {
   const [a, b] = await Promise.all([browser.createBrowserContext(), browser.createBrowserContext()]);
   const [host, guest] = await Promise.all([a.newPage(), b.newPage()]);
   const errors = [];
   for (const p of [host, guest]) {
+    p.on('dialog', (d) => d.accept()); // “Leave site?”
     p.on('pageerror', (e) => errors.push(e.message));
     p.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   }
   await Promise.all([
-    host.evaluateOnNewDocument(instrument, { relay }),
-    guest.evaluateOnNewDocument(instrument, { relay, save, breakAt }),
+    host.evaluateOnNewDocument(instrument, { relay, slow }),
+    guest.evaluateOnNewDocument(instrument, { relay, save, breakAt, ...how }),
   ]);
   await host.goto(BASE);
   await (await host.waitForSelector('#files')).uploadFile(...files);
@@ -167,12 +182,68 @@ async function transfer({
   await click(guest, accept);
   return { host, guest, errors, t, close: () => Promise.all([a.close(), b.close()]) };
 }
+const written = (page, n) => page.waitForFunction((x) => __bytes >= x, { timeout: 60_000, polling: 20 }, n);
+const sizeOf = (page, name) =>
+  page.evaluate(
+    async (n) => (await (await (await navigator.storage.getDirectory()).getFileHandle(n)).getFile()).size,
+    name,
+  );
 const savedHash = (page, name = 'out') =>
   page.evaluate(async (n) => {
     const f = await (await (await navigator.storage.getDirectory()).getFileHandle(n)).getFile();
     const d = await crypto.subtle.digest('SHA-256', await f.arrayBuffer());
     return [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, '0')).join('');
   }, name);
+
+/** Puts files in the recipient's folder, as if they were there before. */
+const already = (files) => async (page) => {
+  await page.evaluate(() => {
+    const i = Object.assign(document.createElement('input'), { type: 'file', id: 'put', multiple: true });
+    document.body.append(i);
+  });
+  await (await page.$('#put')).uploadFile(...files);
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    for (const f of document.querySelector('#put').files) {
+      const out = await (await root.getFileHandle(f.name, { create: true })).createWritable();
+      await f.stream().pipeTo(out);
+    }
+    document.querySelector('#put').remove();
+    __bytes = 0;
+  });
+};
+const names = (page) =>
+  page.evaluate(async () => {
+    const n = [];
+    for await (const k of (await navigator.storage.getDirectory()).keys()) n.push(k);
+    return n.sort();
+  });
+/** Two versions of some files, in folders of their own. */
+function versions() {
+  const at = mkdtempSync(join(dir, 'versions-'));
+  const put = (v, name, b) => {
+    mkdirSync(join(at, v), { recursive: true });
+    writeFileSync(join(at, v, name), b);
+    return join(at, v, name);
+  };
+  const a = readFileSync(big).subarray(0, 60 * MB + 12345);
+  const edited = Buffer.from(a);
+  randomBytes(5000).copy(edited, 30 * MB - 2000); // across the edge of a block
+  const list = {
+    'edited.bin': [a, edited],
+    'grown.bin': [a.subarray(0, 9 * MB + 5), a.subarray(0, 12 * MB + 7)],
+    'shrunk.bin': [a.subarray(0, 9 * MB + 5), a.subarray(0, 5 * MB + 3)],
+    'same.bin': [a.subarray(0, 9 * MB), a.subarray(0, 9 * MB)],
+    'emptied.txt': [a.subarray(0, 99), a.subarray(0, 0)],
+  };
+  const old = Object.entries(list).map(([n, [b]]) => put('old', n, b));
+  const now = Object.entries(list).map(([n, [, b]]) => put('new', n, b));
+  now.push(put('new', 'added.bin', a.subarray(0, 2 * MB)));
+  return { old, now };
+}
+const matches = async (page, files) => {
+  for (const p of files) assert.equal(await savedHash(page, p.split('/').pop()), sha(readFileSync(p)), p);
+};
 
 const single = (opts) => async () => {
   const x = await transfer({ files: [big], accept: 'Accept and save', ...opts });
@@ -219,6 +290,297 @@ const scenarios = {
     await click(page, 'End transfer');
     await sees(page, home);
     await page.browserContext().close();
+  },
+  'recipient reloads and continues': async () => {
+    const files = [small[1], big, small[3]];
+    const x = await transfer({ files, save: 'folder', accept: 'Accept and choose a folder', slow: 120 });
+    await written(x.guest, 50 * MB);
+    await x.guest.reload();
+    await sees(x.guest, 'Continue where you stopped'); // without asking for the password again
+    await click(x.guest, 'Continue');
+    await sees(x.guest, 'All here');
+    const wrote = await x.guest.evaluate(() => __bytes);
+    const had = 200 * MB + 12345 + 700_001 - wrote;
+    assert.ok(had > 40 * MB, `wrote ${wrote} again`);
+    for (const p of files) assert.equal(await savedHash(x.guest, p.split('/').pop()), sha(readFileSync(p)));
+    await sees(x.host, 'Delivered to 1 person');
+    await x.guest.reload();
+    await sees(x.guest, 'Type the password'); // finished, so nothing about it is remembered
+    assert.deepEqual(x.errors, []);
+    await x.close();
+    return `kept ${Math.round(had / 1e6)} MB`;
+  },
+  'stopping removes only the unfinished file': async () => {
+    const x = await transfer({
+      files: [small[1], big],
+      save: 'folder',
+      accept: 'Accept and choose a folder',
+      slow: 120,
+    });
+    await written(x.guest, 20 * MB);
+    await click(x.guest, 'Stop');
+    await sees(x.guest, 'You stopped this transfer');
+    await new Promise((r) => setTimeout(r, 500));
+    const names = await x.guest.evaluate(async () => {
+      const n = [];
+      for await (const k of (await navigator.storage.getDirectory()).keys()) n.push(k);
+      return n;
+    });
+    assert.deepEqual(names, ['b.jpg']);
+    assert.equal(await savedHash(x.guest, 'b.jpg'), sha(readFileSync(small[1])));
+    await x.close();
+  },
+  'recipient’s tab crashes and continues': async () => {
+    const x = await transfer({ files: [big], accept: 'Accept and save', slow: 120, jumpAt: 40 * MB });
+    await written(x.guest, 60 * MB);
+    void (await x.guest.createCDPSession()).send('Page.crash').catch(() => {});
+    await new Promise((r) => setTimeout(r, 500));
+    const back = await x.guest.browserContext().newPage();
+    await back.evaluateOnNewDocument(instrument, {});
+    await back.goto(await x.host.$eval('#link', (i) => i.value));
+    await sees(back, 'Continue where you stopped');
+    const had = await sizeOf(back, 'out');
+    assert.ok(had >= 40 * MB && had < 150 * MB, `kept ${had}`);
+    await click(back, 'Continue');
+    await sees(back, 'All here');
+    assert.equal(await savedHash(back), sha(readFileSync(big)));
+    await x.close();
+    return `kept ${Math.round(had / 1e6)} MB`;
+  },
+  'sender reloads, chooses the files again and continues': async () => {
+    const x = await transfer({
+      files: [small[1], big],
+      save: 'folder',
+      accept: 'Accept and choose a folder',
+      slow: 120,
+    });
+    const link = await x.host.$eval('#link', (i) => i.value);
+    await written(x.guest, 50 * MB);
+    await x.host.reload();
+    await sees(x.guest, 'It will continue when the sender reconnects');
+    await sees(x.host, 'You have an unfinished transfer');
+    await click(x.host, 'Continue it');
+    const choose = async (...f) => (await x.host.waitForSelector('#files')).uploadFile(...f);
+    await choose(small[0]);
+    await sees(x.host, 'Those are different files');
+    await choose(big);
+    await sees(x.host, 'Still missing: b.jpg');
+    await choose(small[1]);
+    await x.host.waitForSelector('#link');
+    assert.equal(await x.host.$eval('#link', (i) => i.value), link);
+    await sees(x.guest, 'All here');
+    const wrote = await x.guest.evaluate(() => __bytes);
+    assert.ok(wrote < 204 * MB, `wrote ${wrote}, so it started again`);
+    for (const p of [small[1], big]) assert.equal(await savedHash(x.guest, p.split('/').pop()), sha(readFileSync(p)));
+    await sees(x.host, 'Delivered to 1 person');
+    await x.host.reload();
+    await sees(x.host, 'Send 50');
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.ok(!(await x.host.evaluate(() => document.body.innerText.includes('unfinished'))));
+    assert.deepEqual(x.errors, []);
+    await x.close();
+  },
+  'asking for files, and coming back to the same link': async () => {
+    const [a, b] = await Promise.all([browser.createBrowserContext(), browser.createBrowserContext()]);
+    const [asker, giver] = await Promise.all([a.newPage(), b.newPage()]);
+    const errors = [];
+    for (const p of [asker, giver]) {
+      p.on('pageerror', (e) => errors.push(e.message));
+      p.on('dialog', (d) => d.accept());
+    }
+    await asker.goto(`${BASE}/#request`);
+    await (await asker.waitForSelector('#sender')).type('Asha');
+    await asker.type('#note', 'The wedding film');
+    await click(asker, 'Create request link');
+    await asker.waitForSelector('#link');
+    const link = await asker.$eval('#link', (i) => i.value);
+    await asker.goto('about:blank'); // away
+    await giver.goto(link);
+    await sees(giver, 'They aren’t here yet');
+    await asker.goto(`${BASE}/#request`);
+    await asker.waitForSelector('#link');
+    assert.equal(await asker.$eval('#link', (i) => i.value), link);
+    await sees(giver, 'Send files to Asha');
+    await sees(giver, 'The wedding film');
+    await (await giver.waitForSelector('#files')).uploadFile(small[1]);
+    await click(giver, 'Send to Asha');
+    await sees(giver, 'Asha can see your files');
+    await sees(asker, '1 file, 3.15 MB');
+    const taker = await a.newPage();
+    await taker.evaluateOnNewDocument(instrument, {});
+    await taker.goto(await asker.$eval('.devices a', (x) => x.href));
+    await sees(taker, 'is sending you 1 file');
+    await click(taker, 'Accept and save');
+    await sees(taker, 'All here');
+    assert.equal(await savedHash(taker), sha(readFileSync(small[1])));
+    await sees(giver, 'Delivered to 1 person');
+    await click(asker, 'Close this link');
+    await sees(asker, 'What do you need?');
+    assert.deepEqual(errors, []);
+    await Promise.all([a.close(), b.close()]);
+  },
+  'nearby devices': async () => {
+    const [a, b] = await Promise.all([browser.createBrowserContext(), browser.createBrowserContext()]);
+    const [one, two] = await Promise.all([a.newPage(), b.newPage()]);
+    for (const [p, name] of [
+      [one, 'Coral Otter'],
+      [two, 'Quick Gull'],
+    ]) {
+      p.on('dialog', (d) => d.accept());
+      await p.evaluateOnNewDocument((n) => localStorage.setItem('haul.device', n), name);
+      // What the server gets to see.
+      await p.evaluateOnNewDocument(() => {
+        globalThis.__said = [];
+        const { send } = WebSocket.prototype;
+        WebSocket.prototype.send = function (m) {
+          if (typeof m === 'string') __said.push(m);
+          return send.call(this, m);
+        };
+      });
+      await p.goto(`${BASE}/#nearby`);
+    }
+    await sees(one, 'Quick Gull');
+    await sees(two, 'Coral Otter');
+    await click(one, 'Send files');
+    await sees(one, 'Send files to Quick Gull');
+    await (await one.waitForSelector('#files')).uploadFile(small[3]);
+    await click(one, 'Send to Quick Gull');
+    await sees(one, 'Quick Gull can see your files');
+    await sees(two, '1 file, 700 KB');
+    const href = await two.$eval('.devices a', (x) => x.href);
+    const said = await one.evaluate(() => __said.join());
+    assert.ok(
+      said.includes('"box"') && !said.includes(href.split('#')[1].split('.')[0]),
+      'the server could read the link',
+    );
+    const taker = await b.newPage();
+    await taker.evaluateOnNewDocument(instrument, {});
+    await taker.goto(href);
+    await sees(taker, 'is sending you');
+    await click(taker, 'Accept and save');
+    await sees(taker, 'All here');
+    assert.equal(await savedHash(taker), sha(readFileSync(small[3])));
+    await two.close();
+    await one.goto('about:blank');
+    await one.goto(`${BASE}/#nearby`);
+    await sees(one, 'Looking for devices');
+    await Promise.all([a.close(), b.close()]);
+  },
+  'the total counts real transfers and ignores silly numbers': async () => {
+    const total = async () => {
+      const page = await (await browser.createBrowserContext()).newPage();
+      await page.goto(BASE);
+      const n = await page.evaluate(
+        async () => (await (await fetch('/api/hauled', { cache: 'no-store' })).json()).bytes,
+      );
+      await page.browserContext().close();
+      return n;
+    };
+    const settled = async (from) => {
+      for (let i = 0; i < 45; i++) {
+        const n = await total();
+        if (n !== from) return n;
+        await new Promise((r) => setTimeout(r, 1000)); // the server remembers the number for 30 seconds
+      }
+      return from;
+    };
+    const start = await total();
+    const x = await transfer({ files: [small[1]], accept: 'Accept and save', human: true });
+    await sees(x.guest, 'All here');
+    const next = await settled(start);
+    assert.equal(next - start, 3 * MB + 1);
+    const link = await x.host.$eval('#link', (i) => i.value);
+    await x.host.evaluate(
+      (room) =>
+        new Promise((done) => {
+          const ws = new WebSocket(`${location.origin.replace('http', 'ws')}/ws/${room}`);
+          ws.onopen = () => {
+            for (const bytes of [9e15, 9e15, -5, 'x', 1.5]) ws.send(JSON.stringify({ t: 'hauled', bytes }));
+            setTimeout(done, 500);
+          };
+        }),
+      link.split('#')[1].split('.')[0],
+    );
+    const last = await settled(next);
+    assert.ok(last - next < 1e9, `a made-up number added ${last - next}`);
+    await x.close();
+  },
+  'what shrinks is compressed on the way': async () => {
+    const words = readFileSync(new URL('../package-lock.json', import.meta.url));
+    const mixed = join(dir, 'mixed.txt');
+    writeFileSync(mixed, Buffer.concat([...Array.from({ length: 300 }, () => words), readFileSync(small[1]), words]));
+    const total = readFileSync(mixed).length;
+    const notes = [];
+    for (const relay of [true, false]) {
+      const x = await transfer({ files: [mixed], relay, accept: 'Accept and save', breakAt: relay ? 0 : 3 });
+      await sees(x.guest, 'All here');
+      assert.equal(await savedHash(x.guest), sha(readFileSync(mixed)));
+      if (relay) {
+        const sent = await x.host.evaluate(() => __sent);
+        assert.ok(sent < total * 0.6, `sent ${sent} of ${total}`);
+        notes.push(`${Math.round((100 * sent) / total)}% sent`);
+        assert.deepEqual(x.errors, []);
+      }
+      await x.close();
+    }
+    return notes.join();
+  },
+  'updating files that are already there': async () => {
+    const { old, now } = versions();
+    const how = { files: now, save: 'folder', accept: 'Accept and choose a folder', before: already(old) };
+    const [x, y] = await Promise.all([transfer({ ...how, relay: true }), transfer(how)]);
+    await sees(x.guest, '5 of these files are');
+    await click(x.guest, 'Update them');
+    await sees(x.guest, 'All here');
+    await sees(x.guest, 'was already here');
+    await matches(x.guest, now);
+    assert.equal((await names(x.guest)).length, 6);
+    const sent = await x.host.evaluate(() => __sent);
+    assert.ok(sent < 10 * MB, `sent ${sent}`);
+    await sees(x.host, 'Delivered to 1 person');
+    await sees(y.guest, '5 of these files are');
+    await click(y.guest, 'Keep both');
+    await sees(y.guest, 'All here');
+    await matches(y.guest, old);
+    assert.equal(await savedHash(y.guest, 'edited (1).bin'), sha(readFileSync(now[0])));
+    assert.deepEqual([...x.errors, ...y.errors], []);
+    await Promise.all([x.close(), y.close()]);
+    return `sent ${(sent / 1e6).toFixed(1)} of 91 MB`;
+  },
+  'an update that is stopped or reloaded leaves the old files whole': async () => {
+    const { old, now } = versions();
+    const other = join(dir, 'versions-other');
+    mkdirSync(other);
+    now[0] = join(other, 'edited.bin'); // nothing in common, so that it takes a while
+    writeFileSync(now[0], randomBytes(80 * MB));
+    const begin = async () => {
+      const x = await transfer({
+        files: [now[1], now[0]],
+        save: 'folder',
+        accept: 'Accept and choose a folder',
+        before: already(old),
+        slow: 120,
+        jumpAt: 10 * MB,
+      });
+      await sees(x.guest, 'You already have');
+      await click(x.guest, 'Update them');
+      await written(x.guest, 25 * MB);
+      return x;
+    };
+    const [x, y] = await Promise.all([begin(), begin()]);
+    await Promise.all([click(x.guest, 'Stop'), y.guest.reload()]);
+    await sees(x.guest, 'You stopped this transfer');
+    await new Promise((r) => setTimeout(r, 500));
+    await matches(x.guest, [old[0], now[1]]);
+    await x.close();
+    await sees(y.guest, 'Continue where you stopped');
+    await matches(y.guest, [old[0], now[1]]);
+    await click(y.guest, 'Continue');
+    await sees(y.guest, 'All here');
+    await matches(y.guest, [now[0], now[1], old[3]]);
+    assert.equal((await names(y.guest)).length, 5);
+    assert.deepEqual([...x.errors, ...y.errors], []);
+    await y.close();
   },
   'folder keeps every file': async () => {
     const x = await transfer({ files: small, save: 'folder', accept: 'Accept and choose a folder' });
@@ -311,20 +673,22 @@ const scenarios = {
 const only = process.argv[3];
 let failed = 0;
 try {
-  await Promise.all(
-    Object.entries(scenarios)
-      .filter(([n]) => !only || n.includes(only))
-      .map(async ([name, run]) => {
-        const t = Date.now();
-        try {
-          const note = await run();
-          console.log(`ok    ${name} (${((Date.now() - t) / 1000).toFixed(1)}s)${note ? ` ${note}` : ''}`);
-        } catch (e) {
-          failed++;
-          console.log(`FAIL  ${name}\n${e.stack}`);
-        }
-      }),
-  );
+  const queue = Object.entries(scenarios).filter(([n]) => !only || n.includes(only));
+  const work = async () => {
+    for (let next; (next = queue.shift());) {
+      const [name, run] = next;
+      const t = Date.now();
+      try {
+        const note = await run();
+        console.log(`ok    ${name} (${((Date.now() - t) / 1000).toFixed(1)}s)${note ? ` ${note}` : ''}`);
+      } catch (e) {
+        failed++;
+        console.log(`FAIL  ${name}\n${e.stack}`);
+      }
+    }
+  };
+  // More at once would only compete for the same disk and processor, and run into time limits.
+  await Promise.all(Array.from({ length: 4 }, work));
 } finally {
   await browser.close();
   rmSync(dir, { recursive: true });

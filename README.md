@@ -1,6 +1,6 @@
 # Haul
 
-Send huge files straight from one browser to another. No account, no waiting for an upload, and nothing stored.
+Send huge files straight from one browser to another. No account, no waiting for an upload, and no files stored.
 
 **[bighaul.pages.dev](https://bighaul.pages.dev)**
 
@@ -13,16 +13,21 @@ Send huge files straight from one browser to another. No account, no waiting for
 3. Files go from the sender's disk to the recipient's disk over WebRTC. If a network blocks that, the same data goes
    through a relay, encrypted.
 
-Both pages stay open during a transfer. If the connection drops, it reconnects and continues from the last byte.
-Closing or reloading either page ends the transfer.
+Both pages stay open during a transfer. If the connection drops, it reconnects and continues from the last byte. If a
+page is closed, opening Haul again in the same browser within a week offers to continue.
 
 ## Features
 
 - Folders, thousands of files and very large files, without filling up memory
+- Compresses what shrinks, and sends only what changed when updating files that are already there
+- Continuing after either page was closed, or the browser crashed
+- A link that asks other people for files
+- Sending to a nearby device without a link
 - End-to-end encryption, with an optional password
 - Photo and video previews before accepting, and a choice of which files to take
 - Approval for each download, or a limit of one person
 - Drop, paste, QR code, and a notification when a transfer finishes
+- A running total on the home page of everything sent with Haul
 - A picture of the finished transfer to share, which never shows names, files or the link
 
 ## Run it
@@ -47,14 +52,14 @@ npm run dev        # http://localhost:8799
 
 ## Find your way around
 
-| Folder          | What's inside                                               |
-| --------------- | ----------------------------------------------------------- |
-| `src/pages/`    | Each screen: home, setup, sending and receiving             |
-| `src/ui/`       | The harbour scene, the ship, the receipt and small helpers  |
-| `src/files/`    | Choosing files, previews, ZIP writing and saving to disk    |
-| `src/transfer/` | Encryption, WebRTC, the relay, and both ends of a transfer  |
-| `worker/`       | The room that introduces two browsers and relays for them   |
-| `pages/`        | Cloudflare Pages settings, which pass `/ws/*` to the Worker |
+| Folder          | What's inside                                                |
+| --------------- | ------------------------------------------------------------ |
+| `src/pages/`    | Each screen: home, setup, sending, receiving and the rest    |
+| `src/ui/`       | The harbour scene, the ship, the receipt and small helpers   |
+| `src/files/`    | Choosing files, previews, ZIP writing and saving to disk     |
+| `src/transfer/` | Encryption, WebRTC, the relay, and both ends of a transfer   |
+| `worker/`       | Introducing browsers, relaying for them, and the total       |
+| `pages/`        | Cloudflare Pages settings, which pass requests to the Worker |
 
 [docs/how-transfers-work.md](docs/how-transfers-work.md) explains the connection, encryption and resuming.
 
@@ -75,7 +80,8 @@ running.
 
 ### What it costs (checked 28 December 2026)
 
-Page visits are free. A direct transfer uses only a few small messages. A relayed one uses Durable Object time and
+Page visits are free, except that someone who scrolls down the home page makes one request for the total. A direct
+transfer uses only a few small messages. A relayed one uses Durable Object time and
 requests, and Workers Free includes 100,000 requests and 13,000 GB-s a day. Past that, new connections fail until
 00:00 UTC. On Workers Paid, use beyond the included amounts is billed. See Cloudflare's
 [pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) and

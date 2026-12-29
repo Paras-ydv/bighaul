@@ -1,7 +1,17 @@
+import { forget, heldElsewhere, hold, recall, remember } from '../files/memory.ts';
 import { cleanNames } from '../files/names.ts';
-import { canPick, saveToFile, saveToFolder, type Sink } from '../files/sinks.ts';
+import {
+  canPick,
+  Disk,
+  saveAgain,
+  saveToFile,
+  saveToFolder,
+  type Place,
+  type Progress,
+  type Sink,
+} from '../files/sinks.ts';
 import { safeThumb } from '../files/thumbs.ts';
-import { Receiver } from '../transfer/guest.ts';
+import { Receiver, type From } from '../transfer/guest.ts';
 import { alerts, fileList, stayAwake } from '../ui/components.ts';
 import { h } from '../ui/dom.ts';
 import { count, duration, percent, size, Speed } from '../ui/format.ts';
@@ -13,11 +23,23 @@ const LARGE = 4e9;
 // Safari asks the first time a site downloads something, and saves nothing until it is allowed.
 const ALLOW = 'If your browser asks to allow the download, choose Allow.';
 
+/** What is remembered about a transfer, in this browser only, so it can continue after the page closes. */
+interface Unfinished {
+  who: string;
+  key: Uint8Array<ArrayBuffer>;
+  chosen: number[];
+  files: { name: string; size: number }[];
+  place: Place;
+  progress: Progress;
+}
+
 /** The recipient's side: password, then the offer, then receiving. */
-export function receive(app: HTMLElement, room: string, secret: string) {
+export async function receive(app: HTMLElement, room: string, secret: string) {
   const harbour = new Harbour();
   const { over } = harbour;
-  const r = new Receiver(room, secret);
+  const lock = `haul-${room}`;
+  let before = (await heldElsewhere(lock)) ? undefined : await recall<Unfinished>('receiving', room);
+  const r = new Receiver(room, secret, before);
   const speed = new Speed();
   const notice = h('p', { class: 'notice', role: 'alert', hidden: true });
   const say = (text: string) => {
@@ -86,8 +108,10 @@ export function receive(app: HTMLElement, room: string, secret: string) {
     harbour.load(m.files.map((f) => f.size));
     below.hidden = false;
     chosen = m.files.map((_, i) => i);
+    const continues = before && matches(before);
+    if (continues) chosen = before!.chosen;
     const pick =
-      m.files.length > 1
+      m.files.length > 1 && !continues
         ? (i: number, on: boolean) => {
             chosen = on ? [...chosen, i].sort((a, b) => a - b) : chosen.filter((x) => x !== i);
             choices();
@@ -104,7 +128,75 @@ export function receive(app: HTMLElement, room: string, secret: string) {
       previews.length ? h('div', { class: 'thumbs' }, ...previews) : '',
       fileList(m.files, { pick }),
     );
-    choices();
+    if (continues) unfinished(before!);
+    else choices();
+  }
+
+  const matches = (u: Unfinished) =>
+    u.chosen.length > 0 &&
+    u.chosen.every((n, i) => {
+      const f = r.manifest!.files[n];
+      return f?.name === u.files[i].name && f.size === u.files[i].size;
+    });
+
+  // Written while the page closes, when only this kind of storage is quick enough.
+  const leftKey = `haul.left.${room}`;
+  const left = () => JSON.parse(localStorage.getItem(leftKey) ?? 'null') ?? undefined;
+
+  function unfinished(u: Unfinished) {
+    const again = h('button', { class: 'primary wide' }, 'Continue');
+    again.onclick = async () => {
+      say('');
+      again.disabled = true;
+      again.textContent = 'Getting ready…';
+      try {
+        const { file } = u.progress;
+        const { sink, have } = await saveAgain(u.place, u.progress, u.files[file].size, left());
+        const files = r.manifest!.files;
+        const wanted = u.chosen.map((i) => files[i]);
+        const outlines = u.progress.update
+          ? await sink.compare(
+              wanted,
+              (await sink.existing(wanted)).filter((i) => i >= file),
+              (part) => (again.textContent = `Comparing… ${Math.floor(part * 100)}%`),
+            )
+          : undefined;
+        await begin(sink, u.chosen, { file, have }, u.progress, outlines);
+      } catch (e) {
+        again.disabled = false;
+        again.textContent = 'Continue';
+        const moved = (e as DOMException).name === 'NotFoundError';
+        say(
+          moved
+            ? 'The unfinished file has been moved or deleted, so this has to start again.'
+            : `Couldn’t continue. ${(e as Error).message}`,
+        );
+      }
+    };
+    panel.replaceChildren(
+      h('h2', {}, 'Continue where you stopped'),
+      h(
+        'p',
+        {},
+        `Part of this is already in “${u.place.name}”. Don’t change the ${u.progress.update ? 'files there' : 'unfinished file'}.`,
+      ),
+      again,
+      h(
+        'button',
+        {
+          class: 'wide',
+          onclick: () => {
+            before = undefined;
+            void forget('receiving', room);
+            localStorage.removeItem(leftKey);
+            say('');
+            offer();
+          },
+        },
+        'Start again',
+      ),
+      h('p', { class: 'hint' }, 'Starting again leaves the unfinished file where it is. You can delete it.'),
+    );
   }
 
   function choices() {
@@ -157,11 +249,85 @@ export function receive(app: HTMLElement, room: string, secret: string) {
       if ((e as DOMException).name !== 'AbortError') say(`Your browser couldn’t save there. ${(e as Error).message}`);
       return;
     }
+    if (sink instanceof Disk) {
+      try {
+        const files = picked.map((i) => r.manifest!.files[i]);
+        const found = await sink.existing(files);
+        if (found.length) return already(sink, picked, found);
+      } catch (e) {
+        return say(`Your browser couldn’t look in that folder. ${(e as Error).message}`);
+      }
+    }
+    await begin(sink, picked);
+  }
+
+  /** Some of the files are in the chosen folder already, perhaps from an earlier transfer. */
+  function already(sink: Disk, picked: number[], found: number[]) {
+    offered.inert = true;
+    const files = picked.map((i) => r.manifest!.files[i]);
+    const update = h('button', { class: 'primary wide' }, found.length === 1 ? 'Update it' : 'Update them');
+    const both = h('button', { class: 'wide', onclick: () => begin(sink, picked) }, 'Keep both');
+    const back = h('button', { class: 'wide', onclick: () => ((offered.inert = false), choices()) }, '← Back');
+    update.onclick = async () => {
+      for (const b of [update, both, back]) b.disabled = true;
+      update.textContent = 'Comparing…';
+      try {
+        const outlines = await sink.compare(files, found, (part) => {
+          update.textContent = `Comparing… ${Math.floor(part * 100)}%`;
+        });
+        await begin(sink, picked, undefined, undefined, outlines);
+      } catch (e) {
+        say(`Couldn’t compare the files. ${(e as Error).message}`);
+        offered.inert = false;
+        choices();
+      }
+    };
+    const some = found.length === 1 ? `“${files[found[0]].name}” is` : `${found.length} of these files are`;
+    panel.replaceChildren(
+      h('h2', {}, found.length === 1 ? 'You already have this file' : 'You already have some of these'),
+      h('p', {}, `${some} in “${sink.place.name}”.`),
+      update,
+      h('p', { class: 'hint' }, 'Replaces your version with the sender’s. Only the parts that changed are sent.'),
+      both,
+      h('p', { class: 'hint' }, 'Saves the new ones next to yours, with a number in the name.'),
+      back,
+    );
+    update.focus();
+  }
+
+  async function begin(
+    sink: Sink,
+    picked: number[],
+    from?: From,
+    progress?: Progress,
+    outlines?: Map<number, Uint8Array<ArrayBuffer>>,
+  ) {
     awake = stayAwake();
     addEventListener('beforeunload', warn);
     harbour.load(picked.map((i) => r.manifest!.files[i].size));
     offered.inert = true;
-    await r.accept(sink, picked);
+    if (sink instanceof Disk) {
+      hold(lock);
+      const { files } = r.manifest!;
+      const note = (progress: Progress) =>
+        void remember('receiving', room, {
+          who: r.who,
+          key: r.key!,
+          chosen: picked,
+          files: picked.map((i) => ({ name: files[i].name, size: files[i].size })),
+          place: sink.place,
+          progress,
+        } satisfies Unfinished);
+      sink.onopen = note;
+      if (progress) note(progress);
+      localStorage.removeItem(leftKey);
+      addEventListener('beforeunload', () => sink.pause());
+      addEventListener('pagehide', () => {
+        const now = sink.leave();
+        if (now) localStorage.setItem(leftKey, JSON.stringify(now));
+      });
+    }
+    await r.accept(sink, picked, from, outlines);
   }
 
   const status = h('h2', { class: 'big', role: 'status' });
@@ -190,7 +356,7 @@ export function receive(app: HTMLElement, room: string, secret: string) {
           'All here',
           `${count(chosen.length, 'file')}, ${size(r.total)} ${canPick() ? 'saved.' : `received. ${ALLOW} Then look in your downloads.`}`,
         ],
-        failed: ['Stopped', r.error],
+        failed: ['Stopped', r.kept ? `${r.error} Reload this page to continue from here.` : r.error],
       } as Record<string, [string, string]>
     )[state] ?? [
       at,
@@ -208,12 +374,15 @@ export function receive(app: HTMLElement, room: string, secret: string) {
     if (!over || !changed) return;
 
     removeEventListener('beforeunload', warn);
+    if (!r.kept) void forget('receiving', room);
     awake();
     alert.button.hidden = true;
     alert.tell(state === 'done' ? 'Your files are here.' : r.error);
     if (state === 'done') {
       harbour.celebrate();
       heading.textContent = `${from()} sent you ${count(r.manifest!.files.length, 'file')}`;
+      if (r.skipped)
+        panel.append(h('p', {}, `${size(r.skipped)} of that was already here, so it didn’t have to be sent.`));
       panel.append(receipt(r.total, r.endedAt - (r.startedAt || r.endedAt), false));
     }
     panel.append(h('a', { href: '/', class: 'button wide' }, 'Send your own files'));
