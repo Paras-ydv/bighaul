@@ -6,6 +6,7 @@ import { color } from '../ui/ship.ts';
 export interface Choose {
   files: () => void;
   folder?: () => void;
+  text: () => void;
 }
 
 const STEPS = [
@@ -64,6 +65,7 @@ export function home(harbour: Harbour, below: HTMLElement, choose: Choose) {
     h(
       'p',
       { class: 'also' },
+      h('button', { type: 'button', class: 'link', onclick: choose.text }, 'Send text or a link'),
       h('a', { href: '#request' }, 'Ask someone for files'),
       h('a', { href: '#nearby' }, 'Send to a nearby device'),
     ),

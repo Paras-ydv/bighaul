@@ -1,7 +1,7 @@
 # How transfers work
 
 ```
- sender's browser ───────── WebRTC, 4 connections ───────── recipient's browser
+ sender's browser ───────── WebRTC, 4–32 lanes   ───────── recipient's browser
         │                                                          │
         └── WebSocket ──► room (Cloudflare Durable Object) ◄── WebSocket ┘
                  introductions, and an encrypted relay if WebRTC fails
@@ -26,10 +26,18 @@ the relay. Direct file data is encrypted by WebRTC itself.
 
 ## Moving bytes (`src/transfer/peer.ts`)
 
-File data is split across four WebRTC connections, because one connection is often limited well below the speed of
-the network. Every chunk carries its offset, so the recipient can put chunks back in order. The recipient confirms what
-it has written, and the sender only stays a limited distance ahead: 32 MiB when direct and 6 MiB when relayed. This
-keeps memory use low when a disk is slow.
+File data is split across several WebRTC connections, called lanes. Each has its own congestion control and slows down
+whenever it loses a packet, so over a long distance many lanes are much faster than one. On a slow line they get in each
+other's way. So a transfer starts with 4 lanes, measures how fast data leaves, tries more (up to 32), and keeps them only
+if that is at least 15% faster. When both sides are close together it stays at 4.
+
+Every piece carries its offset, so the recipient can put pieces back in order. The recipient confirms what it has
+written, and the sender only stays a limited distance ahead: 32 MiB when direct and 6 MiB when relayed. This keeps memory
+use low when a disk is slow.
+
+A lane that loses many packets at once can crawl for seconds while the others race ahead. Each lane is therefore given
+only about half a second of data at a time. If a piece is still late, the recipient says so (`gap`), and the sender sends
+everything on that lane again through the others.
 
 If WebRTC can't connect, sealed chunks go through the room's WebSocket instead.
 

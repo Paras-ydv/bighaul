@@ -556,6 +556,28 @@ blockquote {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.text {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+.text pre {
+  width: 100%;
+  max-height: 320px;
+  overflow: auto;
+  margin: 0;
+  padding: 14px 18px;
+  border-radius: 10px;
+  background: light-dark(#fff1c4, #1c4552);
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.write {
+  display: grid;
+  gap: 14px;
+  width: min(100%, 560px);
+}
 
 .files > * {
   display: flex;
@@ -693,7 +715,12 @@ blockquote {
   flex-wrap: wrap;
   gap: 4px 24px;
 }
-.also a {
+.also a,
+.also .link {
+  min-height: 0;
+  border: 0;
+  background: none;
+  text-decoration: underline;
   padding: 8px 0;
   color: inherit;
   font-weight: 640;

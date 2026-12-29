@@ -32,7 +32,7 @@ const browser = await puppeteer.launch({
 });
 
 /** Runs in the page before its scripts: records connections and replaces the native save dialogs. */
-function instrument({ relay, save, breakAt, slow, jumpAt, human }) {
+function instrument({ relay, save, breakAt, slow, jumpAt, human, crawl }) {
   if (human) Object.defineProperty(navigator, 'webdriver', { get: () => false });
   globalThis.__sockets = [];
   globalThis.__rtc = [];
@@ -59,6 +59,28 @@ function instrument({ relay, save, breakAt, slow, jumpAt, human }) {
         __rtc.push(this);
       }
     };
+  }
+  if (crawl) {
+    // The first connection takes in data as usual, but a while into the transfer lets none of it out for a minute.
+    globalThis.__held = 0;
+    const { send } = RTCDataChannel.prototype;
+    const buffered = Object.getOwnPropertyDescriptor(RTCDataChannel.prototype, 'bufferedAmount').get;
+    let first;
+    let sent = 0;
+    RTCDataChannel.prototype.send = function (m) {
+      if (typeof m === 'string') return send.call(this, m);
+      first ??= this;
+      sent += m.byteLength;
+      if (this === first && sent > 30e6 && __held < 3e6) {
+        __held += m.byteLength;
+        setTimeout(() => this.readyState === 'open' && (send.call(this, m), (__held = 1)), 60_000);
+      } else send.call(this, m);
+    };
+    Object.defineProperty(RTCDataChannel.prototype, 'bufferedAmount', {
+      get() {
+        return buffered.call(this) + (this === first ? __held : 0);
+      },
+    });
   }
   if (slow) {
     // Reading each 4 MB block takes this long, like a slower connection.
@@ -132,6 +154,7 @@ async function transfer({
   rules = [],
   before,
   slow,
+  crawl,
   ...how
 }) {
   const [a, b] = await Promise.all([browser.createBrowserContext(), browser.createBrowserContext()]);
@@ -143,7 +166,7 @@ async function transfer({
     p.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   }
   await Promise.all([
-    host.evaluateOnNewDocument(instrument, { relay, slow }),
+    host.evaluateOnNewDocument(instrument, { relay, slow, crawl }),
     guest.evaluateOnNewDocument(instrument, { relay, save, breakAt, ...how }),
   ]);
   await host.goto(BASE);
@@ -419,6 +442,67 @@ const scenarios = {
     assert.deepEqual(errors, []);
     await Promise.all([a.close(), b.close()]);
   },
+  'text that can be copied, and waits for approval': async () => {
+    const words = 'https://example.com/a?b=1&c=2\n<b>not bold</b> ünï';
+    const [a, b] = await Promise.all([browser.createBrowserContext(), browser.createBrowserContext()]);
+    const links = [];
+    for (const approve of [false, true]) {
+      const page = await a.newPage();
+      await page.goto(BASE);
+      await page.bringToFront();
+      await page.waitForSelector('.also .link');
+      await click(page, 'Send text or a link');
+      await page.waitForSelector('#text');
+      await page.$eval('#text', (t, w) => (t.value = w), words);
+      await click(page, 'Next');
+      await page.waitForSelector('#password');
+      await page.$eval('#password', (i) => (i.value = ''));
+      if (approve)
+        await page.evaluate(() =>
+          [...document.querySelectorAll('label')].find((l) => l.textContent.startsWith('Ask me')).click(),
+        );
+      await click(page, 'Create link');
+      await page.waitForSelector('#link');
+      links.push(await page.$eval('#link', (i) => i.value));
+    }
+    const open = async (link) => {
+      const page = await b.newPage();
+      await page.goto(link);
+      await sees(page, 'is sending you 1 file');
+      return page.$$eval('.text pre', (p) => p.map((x) => x.textContent));
+    };
+    assert.deepEqual(await open(links[0]), [words]);
+    assert.deepEqual(await open(links[1]), []);
+    await Promise.all([a.close(), b.close()]);
+  },
+  'a sender the room wrongly thinks is there': async () => {
+    const page = await (await browser.createBrowserContext()).newPage();
+    await page.evaluateOnNewDocument(() => {
+      globalThis.WebSocket = class extends EventTarget {
+        static OPEN = 1;
+        readyState = 1;
+        constructor() {
+          super();
+          setTimeout(() => {
+            this.onopen?.();
+            this.onmessage?.({ data: JSON.stringify({ t: 'host', on: true }) });
+          }, 50);
+        }
+        send() {}
+        close() {}
+      };
+    });
+    await page.goto(`${BASE}/#${'0'.repeat(32)}.${'A'.repeat(22)}`);
+    await sees(page, 'The sender isn’t here yet', 15_000);
+    await page.browserContext().close();
+  },
+  'one connection crawls while the others race ahead': async () => {
+    const x = await transfer({ files: [big], accept: 'Accept and save', password: false, crawl: true });
+    await sees(x.guest, 'All here', 45_000);
+    assert.equal(await savedHash(x.guest), sha(readFileSync(big)));
+    assert.ok(await x.host.evaluate(() => __held > 0), 'nothing was held back');
+    await x.close();
+  },
   'nearby devices': async () => {
     const [a, b] = await Promise.all([browser.createBrowserContext(), browser.createBrowserContext()]);
     const [one, two] = await Promise.all([a.newPage(), b.newPage()]);
@@ -553,22 +637,23 @@ const scenarios = {
     mkdirSync(other);
     now[0] = join(other, 'edited.bin'); // nothing in common, so that it takes a while
     writeFileSync(now[0], randomBytes(80 * MB));
-    const begin = async () => {
+    const begin = async (then) => {
       const x = await transfer({
         files: [now[1], now[0]],
         save: 'folder',
         accept: 'Accept and choose a folder',
         before: already(old),
-        slow: 120,
+        slow: 400,
         jumpAt: 10 * MB,
       });
       await sees(x.guest, 'You already have');
       await click(x.guest, 'Update them');
       await written(x.guest, 25 * MB);
+      assert.ok(!(await x.guest.evaluate(() => document.body.innerText.includes('All here'))), 'finished too soon');
+      await then(x.guest); // at once, before it can finish
       return x;
     };
-    const [x, y] = await Promise.all([begin(), begin()]);
-    await Promise.all([click(x.guest, 'Stop'), y.guest.reload()]);
+    const [x, y] = await Promise.all([begin((p) => click(p, 'Stop')), begin((p) => p.reload())]);
     await sees(x.guest, 'You stopped this transfer');
     await new Promise((r) => setTimeout(r, 500));
     await matches(x.guest, [old[0], now[1]]);

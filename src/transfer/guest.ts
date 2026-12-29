@@ -1,5 +1,5 @@
 import { checkProof, fromB64, join, prove, randomBytes, Sealer, toB64, transferKey } from './crypto.ts';
-import { Peer, type Gift, type Item, type Manifest, type Pipe } from './peer.ts';
+import { LATE, Peer, type Gift, type Item, type Manifest, type Pipe } from './peer.ts';
 import { canPack } from './pack.ts';
 import { Frame, RoomSocket } from './room.ts';
 import { Disk, type Sink } from '../files/sinks.ts';
@@ -7,6 +7,10 @@ import { Disk, type Sink } from '../files/sinks.ts';
 type Bytes = Uint8Array<ArrayBuffer>;
 const WRITE = 4 * 1024 ** 2;
 const STALL = 15_000;
+const SILENT = 8000;
+const LOOK = 500;
+const SLACK = 2 * 1024 ** 2;
+const MUCH = 8 * 1024 ** 2; // overtaken by this much, a piece is late
 const HASHES = 24 * 1024; // bytes of hashes in one message
 
 /** A run of bytes: either the bytes, or how many of them are the same as in the file that is already here. */
@@ -74,6 +78,11 @@ export class Receiver {
   private left = 0;
   private lastData = 0;
   private directFailures = 0;
+  /** Bytes that arrived since the last look for gaps, and where we were then. */
+  private arrived = 0;
+  private stuck = { at: -1, since: 0 };
+  private asked = 0;
+  private silence?: ReturnType<typeof setTimeout>;
   private watch?: ReturnType<typeof setInterval>;
 
   /** `before` comes from an earlier visit to the same link. */
@@ -88,7 +97,10 @@ export class Receiver {
     };
     this.room.onevent = (e) => {
       if (e.t !== 'host' || this.ended || this.peer?.directOpen) return;
-      if (!e.on) this.sink ? this.interrupted() : this.set('away');
+      clearTimeout(this.silence);
+      if (!e.on) return this.sink ? this.interrupted() : this.set('away');
+      // The room can miss someone leaving. A sender who is there says hello within a moment.
+      this.silence = setTimeout(() => this.state === 'connecting' && this.set('away'), SILENT);
     };
     this.room.onframe = (_, type, payload) => void this.frame(type, payload);
   }
@@ -168,6 +180,7 @@ export class Receiver {
     const take = (at: number, b: Run) => {
       if (this.peer !== peer || this.ended) return;
       this.lastData = Date.now();
+      this.arrived += length(b);
       this.startedAt ||= this.lastData;
       if (this.state === 'waiting') this.set('receiving');
       // Lanes run at different speeds; put the pieces back in order.
@@ -218,9 +231,26 @@ export class Receiver {
       const waiting = this.state === 'receiving' || this.state === 'starting' || this.state === 'reconnecting';
       if (waiting && !this.writing && Date.now() - this.lastData > STALL) this.restart();
     }, 3000);
+    const gaps = setInterval(() => (this.ended ? clearInterval(gaps) : this.gap()), LOOK);
     this.lastData = Date.now();
     if (this.peer) await this.request();
     else this.restart();
+  }
+
+  /** Asks again for a piece that is stuck while others overtake it. */
+  private gap() {
+    const now = Date.now();
+    const rate = this.arrived / LOOK;
+    this.arrived = 0;
+    let waiting = 0;
+    for (const r of this.early.values()) waiting += length(r);
+    if (this.stuck.at !== this.received) this.stuck = { at: this.received, since: now };
+    // On a slow line pieces simply take long.
+    const patience = Math.max(LATE, Math.min(STALL, SLACK / (rate || Infinity)));
+    const late = waiting > 0 && now - this.stuck.since >= patience;
+    if (!(late || waiting > MUCH) || now - this.asked < LATE) return;
+    this.asked = now;
+    this.pipe?.json({ t: 'gap', from: this.received, to: Math.min(...this.early.keys()) });
   }
 
   private async request() {
@@ -330,6 +360,7 @@ export class Receiver {
 
   shutdown() {
     clearInterval(this.watch);
+    clearTimeout(this.silence);
     this.peer?.close();
     this.room.close();
   }

@@ -201,9 +201,11 @@ class Session {
     peer.onjson = (m, via) => {
       if (m.t === 'ack') {
         this.acked = guest.at = m.at;
+        via.saved(m.at);
         this.wake();
       } else if (m.t === 'get' && Number.isSafeInteger(m.from) && m.from >= 0 && guest.state !== 'receiving')
         this.asked(m, via, guest);
+      else if (m.t === 'gap') via.again(m.from, m.to);
       else if (m.t === 'have') this.learn(m.file, m.part);
       else if (m.t === 'done') {
         Object.assign(guest, { state: 'done', at: guest.total, endedAt: Date.now() });
@@ -318,7 +320,7 @@ class Session {
           for (const { size, b, packed } of runs) {
             if (!b) {
               if (!(await room())) return;
-              pipe.json({ t: 'same', at: sent, size });
+              pipe.same(sent, size);
             } else {
               const from = packed ?? b;
               for (let i = 0; i < from.length;) {

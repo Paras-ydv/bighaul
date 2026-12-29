@@ -6,7 +6,10 @@ export interface Picked {
   file: File;
   /** The name before it was made safe and unique. */
   original?: string;
+  /** Set when it was typed or pasted, so the recipient can copy it without saving a file. */
+  text?: string;
 }
+const LONGEST_TEXT = 20_000; // shown on the page; more than this is only a file
 
 const wanted = (file: File) => file.name !== '.DS_Store';
 
@@ -36,11 +39,16 @@ export async function fromDrop(data: DataTransfer): Promise<Picked[]> {
   return out;
 }
 
+export function fromText(text: string): Picked {
+  const file = new File([text], 'Text.txt', { type: 'text/plain' });
+  return { name: file.name, file, text: text.length <= LONGEST_TEXT ? text : undefined };
+}
+
 /** Pasted files, or pasted text as a text file. */
 export function fromPaste(data: DataTransfer | null): Picked[] {
   const files = [...(data?.files ?? [])];
   const text = data?.getData('text/plain');
-  if (!files.length && text) files.push(new File([text], 'Pasted text.txt', { type: 'text/plain' }));
+  if (!files.length && text) return [fromText(text)];
   return files.map((file) => ({ name: file.name, file }));
 }
 

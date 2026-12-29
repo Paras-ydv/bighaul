@@ -39,7 +39,14 @@ export async function sending(
   const sender = form.sender.trim();
   const files = picked.map((p) => p.file);
   const previews = await thumbs(files);
-  const list = picked.map((p, i) => ({ name: p.name, size: p.file.size, type: p.file.type, thumb: previews.get(i) }));
+  const list = picked.map((p, i) => ({
+    name: p.name,
+    size: p.file.size,
+    type: p.file.type,
+    thumb: previews.get(i),
+    // The list is visible before accepting, so with these rules text has to wait its turn like any other file.
+    text: form.approve || form.once ? undefined : p.text,
+  }));
   const host = new Host(files, { sender, note: form.note.trim(), files: list }, password, {
     approve: form.approve,
     once: form.once,
@@ -72,7 +79,9 @@ export async function sending(
   const proof = h('div', { hidden: true });
   const alert = alerts();
   const awake = stayAwake();
-  const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+  const warn = (e: BeforeUnloadEvent) => {
+    if (host.busy) e.preventDefault();
+  };
   addEventListener('beforeunload', warn);
   host.onerror = say;
 

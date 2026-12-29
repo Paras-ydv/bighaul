@@ -8,6 +8,8 @@ export interface Item {
   size: number;
   type: string;
   thumb?: string;
+  /** What a short text file says. */
+  text?: string;
 }
 export interface Manifest {
   sender: string;
@@ -31,6 +33,7 @@ export type Message =
   | { t: 'get'; from: number; who: string; only?: number[]; packs?: boolean }
   | { t: 'have'; file: number; part: string } // hashes of a file the recipient already has, see same.ts
   | { t: 'same'; at: number; size: number } // instead of data
+  | { t: 'gap'; from: number; to: number } // these bytes are late, although later ones have arrived
   | { t: 'wait' } // the sender has to approve first
   | { t: 'ack'; at: number }
   | { t: 'done' }
@@ -41,7 +44,7 @@ export type Message =
 /** One way of moving bytes to the other browser. */
 export interface Pipe {
   direct: boolean;
-  chunk: number;
+  readonly chunk: number;
   /** Bytes allowed to be sent but not yet saved on the other side. */
   window: number;
   json(m: Message): void;
@@ -49,15 +52,93 @@ export interface Pipe {
   data(at: number, b: Bytes): void;
   /** A piece of a compressed block. The whole block starts at `at` and unpacks to `size` bytes. */
   packed(at: number, size: number, length: number, from: number, b: Bytes): void;
+  /** Bytes a recipient already has. */
+  same(at: number, size: number): void;
+  /** Everything before `at` was saved. */
+  saved(at: number): void;
+  /** Sends bytes again that got stuck on the way. */
+  again(from: number, to: number): void;
   /** Resolves when there is room to send more. */
   drained(): Promise<void> | undefined;
 }
 
 const KiB = 1024;
-// Each connection has its own congestion control. Measured through a home router,
-// four moved data 2.4 times as fast as one; on a local path they make no difference.
+// Each connection has its own congestion control, and slows down by itself when a packet is lost. Over a long distance
+// more of them are much faster. On a slow line they get in each other's way. So a transfer starts with a few and tries
+// more, see `Peer.tune`.
 const LANES = 4;
-const HIGH = 2048 * KiB;
+const MOST = 32;
+const PIECE = 64 * KiB;
+const LARGEST_PIECE = 256 * KiB;
+const NEAR = 0.012; // seconds there and back. Closer than this, lost packets are made up for at once
+export const LATE = 1000; // milliseconds before a missing piece is asked for again
+const SETTLE = 1500; // milliseconds for new lanes to get up to speed
+const MEASURE = 2500;
+const BETTER = 1.15;
+
+/** One connection. It is given only what it can send in about half a second, or one slow lane would hold up the rest. */
+class Lane {
+  pushed = 0;
+  private limit = 512 * KiB;
+  private rate = 0;
+  private seen = 0;
+  private when = performance.now();
+  private resting = false;
+  /** After losing many packets at once, a lane can crawl for seconds. It gets nothing new until it is empty. */
+  rest() {
+    this.resting = true;
+  }
+  get tired() {
+    if (this.resting && !this.dc.bufferedAmount) {
+      this.resting = false;
+      this.rate = 0;
+      this.limit = 2 * PIECE;
+    }
+    return this.resting;
+  }
+  /** When something last came in here. */
+  heard = 0;
+  constructor(readonly dc: RTCDataChannel) {}
+
+  get sent() {
+    return this.pushed - this.dc.bufferedAmount;
+  }
+  /** From 0, empty, to 1, as full as it should get. */
+  get load() {
+    const now = performance.now();
+    const passed = (now - this.when) / 1000;
+    if (passed > 0.25) {
+      const rate = (this.sent - this.seen) / passed;
+      if (this.dc.bufferedAmount) this.rate = this.rate ? this.rate * 0.6 + rate * 0.4 : rate;
+      if (this.rate) this.limit = Math.min(2048 * KiB, Math.max(PIECE, this.rate / 2));
+      this.seen = this.sent;
+      this.when = now;
+    }
+    return this.dc.bufferedAmount / this.limit;
+  }
+  /** Small pieces on a slow lane, so that none takes long. Large ones are less work. */
+  get piece() {
+    return Math.min(LARGEST_PIECE, Math.max(PIECE, this.rate / 8));
+  }
+  /** Asks for an event once half of what is waiting may be added again. */
+  watch() {
+    this.dc.bufferedAmountLowThreshold = this.limit / 2;
+  }
+  send(b: Bytes | string) {
+    if (typeof b === 'string') this.dc.send(b);
+    else this.dc.send(b);
+    this.pushed += b.length;
+  }
+}
+/** Something sent that may have to be sent again. */
+interface Parcel {
+  at: number;
+  end: number;
+  b: Bytes | string;
+  lane: Lane;
+  when: number;
+}
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const tagged = (at: number, b: Bytes) => {
   const head = new Uint8Array(8);
@@ -90,7 +171,7 @@ export class Peer {
   readonly settled: Promise<void>;
   private settle!: () => void;
   private pcs: RTCPeerConnection[] = [];
-  private lanes: RTCDataChannel[] = [];
+  private lanes: Lane[] = [];
   private outbox = Promise.resolve();
   private inbox = Promise.resolve();
   readonly relay: Pipe;
@@ -110,6 +191,9 @@ export class Peer {
       json: (m) => this.seal(0, enc.encode(JSON.stringify(m))),
       data: (at, b) => this.seal(1, tagged(at, b)),
       packed: (...p) => this.seal(1, packedPiece(...p)),
+      same: (at, size) => this.relay.json({ t: 'same', at, size }),
+      saved: () => {},
+      again: () => {}, // one connection, nothing overtakes
       drained: () => undefined,
     };
   }
@@ -150,19 +234,24 @@ export class Peer {
     this.collect(-1 - at, v.getUint32(8), v.getUint32(12), v.getUint32(16), b.subarray(PACKED));
   }
 
-  private blocks = new Map<number, { b: Bytes; left: number }>();
+  private blocks = new Map<number, { b: Bytes; left: number; have: Set<number> }>();
+  private unpacked = new Set<number>();
   /** Puts a compressed block together and unpacks it. */
   private collect(at: number, size: number, length: number, from: number, piece: Bytes) {
+    if (this.unpacked.has(at)) return; // sent twice
     let block = this.blocks.get(at);
     if (!block) {
       if (size > LARGEST_BLOCK || length > size || this.blocks.size > 64) return this.lost();
-      this.blocks.set(at, (block = { b: new Uint8Array(length), left: length }));
+      this.blocks.set(at, (block = { b: new Uint8Array(length), left: length, have: new Set() }));
     }
     if (from + piece.length > block.b.length) return this.lost();
+    if (block.have.has(from)) return;
+    block.have.add(from);
     block.b.set(piece, from);
     block.left -= piece.length;
     if (block.left > 0) return;
     this.blocks.delete(at);
+    this.unpacked.add(at);
     inflate(block.b, size).then(
       (b) => this.closed || this.ondata(at, b),
       () => this.lost(),
@@ -186,18 +275,18 @@ export class Peer {
 
   private adopt(k: number, dc: RTCDataChannel) {
     dc.binaryType = 'arraybuffer';
-    dc.bufferedAmountLowThreshold = HIGH / 4;
+    const lane = new Lane(dc);
     dc.onopen = () => {
       this.opened.add(k);
-      this.lanes.push(dc);
+      this.lanes.push(lane);
       const max = this.pcs[k].sctp?.maxMessageSize || 64 * KiB;
-      const chunk = Math.min(256 * KiB, max) - PACKED;
-      if (this.directPipe) this.directPipe.chunk = Math.min(this.directPipe.chunk, chunk);
-      else this.directPipe = this.striped(chunk);
+      this.largest = Math.min(this.largest, max);
+      this.directPipe ??= this.striped();
       this.settle();
     };
     dc.onmessage = ({ data }) => {
       if (this.closed) return;
+      lane.heard = Date.now();
       if (typeof data === 'string') this.onjson(JSON.parse(data), this.directPipe!);
       else this.arrived(new Uint8Array(data));
     };
@@ -207,26 +296,62 @@ export class Peer {
   }
 
   /** Spreads data over every open lane, always using the one with the shortest queue. */
-  private striped(chunk: number): Pipe {
-    const freest = () => this.lanes.reduce((a, b) => (b.bufferedAmount < a.bufferedAmount ? b : a));
-    const send = (lane: RTCDataChannel, m: string | Bytes) => {
-      if (this.closed || lane.readyState !== 'open') return;
-      if (typeof m === 'string') lane.send(m);
-      else lane.send(m);
+  private largest = LARGEST_PIECE;
+  private striped(): Pipe {
+    const largest = () => Math.floor(Math.min(freest().piece, this.largest)) - PACKED;
+    const using = () => {
+      const all = this.lanes.slice(0, this.using);
+      const fit = all.filter((l) => !l.tired);
+      return fit.length ? fit : all;
+    };
+    const freest = () => using().reduce((a, b) => (b.load < a.load ? b : a));
+    let sent: Parcel[] = [];
+    const send = (at: number, end: number, b: Bytes | string) => {
+      const lane = freest();
+      if (this.closed || lane.dc.readyState !== 'open') return;
+      lane.send(b);
+      sent.push({ at, end, b, lane, when: Date.now() });
+      if (!this.tuning) void this.tune();
     };
     return {
       direct: true,
-      chunk,
+      get chunk() {
+        return largest();
+      },
       window: 32 * KiB * KiB,
-      json: (m) => send(this.lanes[0], JSON.stringify(m)),
-      data: (at, b) => send(freest(), tagged(at, b)),
-      packed: (...p) => send(freest(), packedPiece(...p)),
+      json: (m) => {
+        // Whichever lane was heard from last is surely working.
+        const { dc } = this.lanes.reduce((a, b) => (b.heard > a.heard ? b : a));
+        if (!this.closed && dc.readyState === 'open') dc.send(JSON.stringify(m));
+      },
+      data: (at, b) => send(at, at + b.length, tagged(at, b)),
+      packed: (at, size, ...p) => send(at, at + size, packedPiece(at, size, ...p)),
+      same: (at, size) => send(at, at + size, JSON.stringify({ t: 'same', at, size } satisfies Message)),
+      saved: (at) => {
+        const first = sent.findIndex((p) => p.end > at);
+        sent = first < 0 ? [] : sent.slice(first);
+      },
+      again: (from, to) => {
+        const old = sent.filter((p) => p.end > from && Date.now() - p.when > LATE);
+        // The lanes holding these up may take seconds more, so everything on them goes another way too.
+        const stuck = new Set(old.filter((p) => p.at < to).map((p) => p.lane));
+        const late = old.filter((p) => stuck.has(p.lane));
+        if (stuck.size === using().length) return; // the line itself is slow
+        for (const l of stuck) l.rest();
+        for (const p of late) {
+          p.lane = freest();
+          p.when = Date.now();
+          if (p.lane.dc.readyState === 'open') p.lane.send(p.b);
+        }
+        this.unblock();
+      },
       drained: () => {
-        if (this.closed || freest().bufferedAmount < HIGH) return undefined;
+        if (this.closed || freest().load < 1) return undefined;
+        this.full = true;
         return new Promise((resolve) => {
-          const lanes = [...this.lanes];
+          const lanes = using();
           const done = () => {
-            for (const l of lanes) {
+            for (const { dc: l } of lanes) {
               l.removeEventListener('bufferedamountlow', done);
               l.removeEventListener('close', done);
             }
@@ -234,7 +359,9 @@ export class Peer {
             resolve();
           };
           this.unblock = done;
-          for (const l of lanes) {
+          for (const lane of lanes) {
+            const l = lane.dc;
+            lane.watch();
             l.addEventListener('bufferedamountlow', done);
             l.addEventListener('close', done);
           }
@@ -244,11 +371,79 @@ export class Peer {
   }
   private unblock = () => {};
 
+  private using = LANES;
+  /** Whether the network, and not a disk, has been holding things up. */
+  private full = false;
+  private tuning = false;
+
+  /** Bytes a second leaving this device. */
+  private async rate() {
+    const left = () => this.lanes.reduce((n, l) => n + l.sent, 0);
+    this.full = false;
+    const [bytes, since] = [left(), performance.now()];
+    await wait(MEASURE);
+    return this.full ? ((left() - bytes) / (performance.now() - since)) * 1000 : 0;
+  }
+
+  /** Tries more lanes for as long as that moves data faster, and goes back when it doesn't. */
+  private async tune() {
+    this.tuning = true;
+    let step = 4;
+    let rest = 20_000;
+    await wait(SETTLE);
+    if ((await this.distance()) < NEAR) return;
+    while (!this.closed && this.using < MOST) {
+      const before = await this.rate();
+      if (!before) continue; // something else is the limit
+      const now = this.using;
+      const more = Math.min(MOST, now * step);
+      if (!(await this.widen(more))) return;
+      this.using = more;
+      this.unblock();
+      await wait(SETTLE);
+      const after = await this.rate();
+      if (after > before * BETTER) continue;
+      this.using = now;
+      this.unblock();
+      step = 2;
+      await wait(rest);
+      rest *= 2;
+    }
+  }
+
+  /** Seconds a packet takes there and back. */
+  private async distance() {
+    let least = Infinity;
+    (await this.pcs[0].getStats()).forEach((x) => {
+      if (x.type === 'candidate-pair' && x.nominated && x.currentRoundTripTime) {
+        // The average includes queues that this transfer fills, so use whichever is lower.
+        const average = x.totalRoundTripTime / x.responsesReceived || Infinity;
+        least = Math.min(least, x.currentRoundTripTime, average);
+      }
+    });
+    return least;
+  }
+
+  /** Opens lanes until there are `n`. An older version on the other side never answers. */
+  private async widen(n: number) {
+    const from = this.pcs.length;
+    const more = n - this.lanes.length;
+    if (more > 0 && from + more <= MOST) await this.open(from, from + more);
+    for (let i = 0; i < 80 && !this.closed; i++) {
+      if (this.lanes.length >= n) return true;
+      await wait(100);
+    }
+    return false;
+  }
+
   /** Host only: offers a direct connection. */
   async offer() {
-    if (typeof RTCPeerConnection === 'undefined') return;
+    if (typeof RTCPeerConnection !== 'undefined') await this.open(0, LANES);
+  }
+  private async open(from: number, to: number) {
     await Promise.all(
-      Array.from({ length: LANES }, async (_, k) => {
+      Array.from({ length: to - from }, async (_, i) => {
+        const k = from + i;
         const pc = this.connection(k);
         this.adopt(k, pc.createDataChannel('haul'));
         await pc.setLocalDescription();
@@ -258,7 +453,7 @@ export class Peer {
   }
 
   private async signal(m: Extract<Message, { t: 'sdp' | 'ice' }>) {
-    if (typeof RTCPeerConnection === 'undefined' || !(m.k >= 0 && m.k < LANES)) return;
+    if (typeof RTCPeerConnection === 'undefined' || !(m.k >= 0 && m.k < MOST)) return;
     const pc = this.connection(m.k);
     if (m.t === 'ice') return void (await pc.addIceCandidate(m.ice).catch(() => {}));
     if (m.sdp.type === 'offer') pc.ondatachannel = (e) => this.adopt(m.k, e.channel);

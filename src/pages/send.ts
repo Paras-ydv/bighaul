@@ -1,7 +1,7 @@
 import { DEFAULT_TITLE } from '../config.ts';
 import { forget, heldElsewhere, recallAll } from '../files/memory.ts';
 import { cleanNames } from '../files/names.ts';
-import { fromDrop, fromInput, fromPaste, MAX_FILES, merge, type Picked } from '../files/pick.ts';
+import { fromDrop, fromInput, fromPaste, fromText, MAX_FILES, merge, type Picked } from '../files/pick.ts';
 import { newPassword } from '../transfer/password.ts';
 import type { Gift } from '../transfer/peer.ts';
 import { h } from '../ui/dom.ts';
@@ -57,6 +57,7 @@ export function send(app: HTMLElement, to?: Addressee) {
     files: () => files.click(),
     // Phones have no folder chooser.
     folder: matchMedia('(pointer: coarse)').matches ? undefined : () => folder.click(),
+    text: () => write(),
   };
   app.replaceChildren(harbour.el, notice, below, files, folder);
 
@@ -132,6 +133,33 @@ export function send(app: HTMLElement, to?: Addressee) {
         choose.folder && h('button', { type: 'button', onclick: choose.folder }, 'Choose a folder'),
       ),
     );
+  }
+
+  function write() {
+    const text = h('textarea', { id: 'text', rows: 5, required: true, ariaLabel: 'Text or link' });
+    below.replaceChildren();
+    harbour.over.replaceChildren(
+      h('h1', {}, 'Send text or a link'),
+      h('p', {}, 'They can copy it straight from the page. It is encrypted and never stored.'),
+      h(
+        'form',
+        {
+          class: 'write',
+          onsubmit: (e: Event) => {
+            e.preventDefault();
+            if (text.value.trim()) add([fromText(text.value)]);
+          },
+        },
+        text,
+        h(
+          'div',
+          { class: 'row' },
+          h('button', { class: 'primary' }, 'Next'),
+          h('button', { type: 'button', onclick: show }, 'Cancel'),
+        ),
+      ),
+    );
+    text.focus();
   }
 
   const describe = (u: Unsent) => `${count(u.files.length, 'file')}, ${size(u.files.reduce((n, f) => n + f.size, 0))}`;

@@ -22,6 +22,7 @@ page is closed, opening Haul again in the same browser within a week offers to c
 - Compresses what shrinks, and sends only what changed when updating files that are already there
 - Continuing after either page was closed, or the browser crashed
 - A link that asks other people for files
+- Text and links, which the recipient can copy from the page
 - Sending to a nearby device without a link
 - End-to-end encryption, with an optional password
 - Photo and video previews before accepting, and a choice of which files to take

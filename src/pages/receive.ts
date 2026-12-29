@@ -12,7 +12,7 @@ import {
 } from '../files/sinks.ts';
 import { safeThumb } from '../files/thumbs.ts';
 import { Receiver, type From } from '../transfer/guest.ts';
-import { alerts, fileList, stayAwake } from '../ui/components.ts';
+import { alerts, copyButton, fileList, stayAwake } from '../ui/components.ts';
 import { h } from '../ui/dom.ts';
 import { count, duration, percent, size, Speed } from '../ui/format.ts';
 import { Harbour } from '../ui/harbour.ts';
@@ -125,6 +125,17 @@ export async function receive(app: HTMLElement, room: string, secret: string) {
     offered.replaceChildren(
       heading,
       m.note ? h('blockquote', {}, m.note) : '',
+      ...m.files
+        .filter((f) => typeof f.text === 'string' && f.text)
+        .slice(0, 5)
+        .map((f) =>
+          h(
+            'div',
+            { class: 'text' },
+            h('pre', {}, f.text!.slice(0, 20_000)),
+            copyButton('Copy text', () => f.text!),
+          ),
+        ),
       previews.length ? h('div', { class: 'thumbs' }, ...previews) : '',
       fileList(m.files, { pick }),
     );
@@ -234,7 +245,9 @@ export async function receive(app: HTMLElement, room: string, secret: string) {
             'This is a large transfer. Chrome or Edge on a computer is the most reliable choice.',
           )
         : '',
-      canPick() ? '' : h('p', { class: 'hint' }, ALLOW),
+      canPick()
+        ? ''
+        : h('p', { class: 'hint' }, `${ALLOW} This browser can’t continue a transfer after the page is closed.`),
       h('p', { class: 'hint' }, 'Only accept files from someone you know.'),
     );
   }
@@ -303,7 +316,8 @@ export async function receive(app: HTMLElement, room: string, secret: string) {
     outlines?: Map<number, Uint8Array<ArrayBuffer>>,
   ) {
     awake = stayAwake();
-    addEventListener('beforeunload', warn);
+    // Progress is kept when saving to a chosen file or folder, so then there is nothing to warn about.
+    if (!(sink instanceof Disk)) addEventListener('beforeunload', warn);
     harbour.load(picked.map((i) => r.manifest!.files[i].size));
     offered.inert = true;
     if (sink instanceof Disk) {
