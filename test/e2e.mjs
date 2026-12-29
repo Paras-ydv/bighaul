@@ -288,7 +288,7 @@ const scenarios = {
   'going back from the setup page': async () => {
     const page = await (await browser.createBrowserContext()).newPage();
     const choose = async (...files) => (await page.waitForSelector('#files')).uploadFile(...files);
-    const home = 'Send 50';
+    const home = 'Send huge files';
     await page.goto(BASE);
     await choose(small[0], small[1]);
     await sees(page, '2 files');
@@ -397,7 +397,7 @@ const scenarios = {
     for (const p of [small[1], big]) assert.equal(await savedHash(x.guest, p.split('/').pop()), sha(readFileSync(p)));
     await sees(x.host, 'Delivered to 1 person');
     await x.host.reload();
-    await sees(x.host, 'Send 50');
+    await sees(x.host, 'Send huge files');
     await new Promise((r) => setTimeout(r, 1500));
     assert.ok(!(await x.host.evaluate(() => document.body.innerText.includes('unfinished'))));
     assert.deepEqual(x.errors, []);

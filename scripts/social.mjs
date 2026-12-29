@@ -15,7 +15,7 @@ await page.setViewport({ width: 1200, height: 630 });
 await page.goto(process.argv[2] ?? 'http://localhost:8799', { waitUntil: 'networkidle0' });
 await page.addStyleTag({
   content: `
-    header a:not(.brand), .over .row, .drop-hint, .depths, footer { display: none !important }
+    header a:not(.brand), .over .row, .over .also, .drop-hint, .depths, footer { display: none !important }
     header { padding-top: 26px } .brand { font-size: 40px }
     .welcome { min-height: 630px } .welcome .over { padding-top: 104px; gap: 20px }
     .over h1 { font-size: 84px } .over p { font-size: 28px; font-weight: 560; max-width: none }

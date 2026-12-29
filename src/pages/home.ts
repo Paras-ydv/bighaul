@@ -18,7 +18,7 @@ const STEPS = [
 const QUESTIONS = [
   [
     'Is there a size limit?',
-    'Haul doesn’t set one. The real limits are the free space on their device, your connection speed and how long you can both keep the page open.',
+    'No, Haul doesn’t set one. The real limits are the free space on their device, your connection speed and how long you can both keep the page open.',
   ],
   [
     'Who can see my files?',
@@ -53,7 +53,7 @@ const QUESTIONS = [
 
 export function home(harbour: Harbour, below: HTMLElement, choose: Choose) {
   harbour.over.replaceChildren(
-    h('h1', {}, 'Send 50\u00a0GB straight to anyone'),
+    h('h1', {}, 'Send huge files straight to anyone'),
     h('p', {}, 'Files go from your browser to theirs. No account, no waiting for an upload, and nothing stored.'),
     h(
       'div',

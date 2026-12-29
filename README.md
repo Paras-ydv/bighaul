@@ -4,7 +4,7 @@ Send huge files straight from one browser to another. No account, no waiting for
 
 **[bighaul.pages.dev](https://bighaul.pages.dev)**
 
-![Haul: send 50 GB straight to anyone](public/social.png)
+![Haul: send huge files straight to anyone](public/social.png)
 
 ## How it works
 
