@@ -10,7 +10,7 @@ const hash = async (s: string) =>
     .join('');
 
 // Kept in memory so a busy home page rarely wakes the counter.
-let hauled = { bytes: 0, until: 0 };
+let hauled = { bytes: 0, transfers: 0, until: 0 };
 
 /** Devices behind one router share an IPv4 address, or the first half of an IPv6 one. */
 function network(ip: string) {
@@ -29,8 +29,9 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (url.pathname === '/api/hauled') {
-      if (Date.now() > hauled.until) hauled = { bytes: await counter(env).total(), until: Date.now() + 30_000 };
-      return Response.json({ bytes: hauled.bytes }, { headers: { 'cache-control': 'public, max-age=300' } });
+      if (Date.now() > hauled.until) hauled = { ...(await counter(env).total()), until: Date.now() + 10_000 };
+      const { bytes, transfers } = hauled;
+      return Response.json({ bytes, transfers }, { headers: { 'cache-control': 'public, max-age=10' } });
     }
 
     const room = url.pathname.match(/^\/ws\/([0-9a-f]{32}|nearby)$/)?.[1];

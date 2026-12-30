@@ -14,6 +14,7 @@ const CRANE = `<svg viewBox="0 0 220 260"><g fill="none" stroke="currentColor" s
  */
 export class Harbour {
   readonly over = h('div', { class: 'over' });
+  readonly sun = h('div', { class: 'sun' });
   private ship = h('div', { class: 'bob' });
   private from = h('b', { class: 'sign' });
   private to = h('b', { class: 'sign' });
@@ -39,7 +40,7 @@ export class Harbour {
       this.to,
     );
     this.water.setAttribute('aria-hidden', 'true');
-    this.el = h('section', { class: 'harbour' }, h('div', { class: 'sun' }), this.over, this.water);
+    this.el = h('section', { class: 'harbour' }, this.sun, this.over, this.water);
   }
 
   /** A full screen with room for words above the ship. */
@@ -52,6 +53,7 @@ export class Harbour {
   crossing(from: string, to: string) {
     this.el.className = 'harbour crossing';
     this.over.replaceChildren();
+    this.sun.replaceChildren();
     this.from.textContent = from;
     this.to.textContent = to;
     this.progress(0);

@@ -72,9 +72,7 @@ export function home(harbour: Harbour, below: HTMLElement, choose: Choose) {
   );
 
   below.className = 'depths';
-  const tally = h('p', { class: 'tally', hidden: true });
   below.replaceChildren(
-    tally,
     h('h2', {}, 'How it works'),
     h(
       'ol',
@@ -90,27 +88,66 @@ export function home(harbour: Harbour, below: HTMLElement, choose: Choose) {
       h('div', {}, ...QUESTIONS.map(([q, a]) => h('details', {}, h('summary', {}, q), h('p', {}, a)))),
     ),
   );
-  showTally(tally);
+  showTally(harbour.sun);
 }
 
-const ENOUGH = 1e9;
-let known: Promise<number> | undefined;
+interface Total {
+  bytes: number;
+  transfers: number;
+}
+/** The amount was counted first and transfers only later, so it leads until there are enough of them. */
+const ENOUGH = 100;
+const REFRESH = 60_000;
+const REFRESHES = 10; // a tab that is left open shouldn't keep asking, because every request counts
+let shown: Total = { bytes: 0, transfers: 0 };
+let timer = 0;
 
-/** Fetched only when someone scrolls down, because every request counts towards the free plan. */
-function showTally(tally: HTMLElement) {
-  const fetchIt = async () => {
-    known ??= fetch('/api/hauled')
-      .then((r) => r.json())
-      .then((x) => Number(x.bytes) || 0)
-      .catch(() => 0);
-    const bytes = await known;
-    tally.hidden = bytes < ENOUGH;
-    tally.replaceChildren(h('b', {}, size(bytes)), ' hauled so far');
+/** What everyone has sent so far, written on the sun. It counts up while people watch. */
+function showTally(sun: HTMLElement) {
+  const big = h('b');
+  const small = h('span');
+  const write = ({ bytes, transfers }: Total) => {
+    const many = transfers >= ENOUGH;
+    big.textContent = many ? Math.round(transfers).toLocaleString() : size(bytes);
+    small.textContent = many ? `transfers\n${size(bytes)} sent` : 'sent with Haul so far';
   };
-  const seen = () => {
-    removeEventListener('scroll', seen);
-    void fetchIt();
+  const climb = (to: Total) => {
+    const from = shown;
+    shown = to;
+    if (!to.bytes) return;
+    if (!big.isConnected) sun.replaceChildren(big, small);
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return write(to);
+    const began = performance.now();
+    const step = () => {
+      if (shown !== to) return;
+      const part = Math.min(1, (performance.now() - began) / 1200);
+      const eased = 1 - (1 - part) ** 3;
+      write({
+        bytes: from.bytes + (to.bytes - from.bytes) * eased,
+        transfers: to.transfers < ENOUGH ? to.transfers : from.transfers + (to.transfers - from.transfers) * eased,
+      });
+      if (part < 1) requestAnimationFrame(step);
+    };
+    step();
   };
-  if (known) void fetchIt();
-  else addEventListener('scroll', seen, { passive: true });
+  let left = REFRESHES;
+  const refresh = async () => {
+    if (document.hidden) return;
+    if (!sun.isConnected || !sun.closest('.welcome') || left-- <= 0) return clearInterval(timer);
+    try {
+      const { bytes, transfers } = await (await fetch('/api/hauled')).json();
+      if (!sun.closest('.welcome')) return;
+      const now = { bytes: Number(bytes) || 0, transfers: Number(transfers) || 0 };
+      if (now.bytes !== shown.bytes || now.transfers !== shown.transfers) climb(now);
+    } catch {
+      /* the sun looks fine without it */
+    }
+  };
+  if (shown.bytes) {
+    write(shown);
+    sun.replaceChildren(big, small);
+  }
+  clearInterval(timer);
+  timer = window.setInterval(refresh, REFRESH);
+  void refresh();
 }

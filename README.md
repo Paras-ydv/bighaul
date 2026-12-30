@@ -81,7 +81,7 @@ running.
 
 ### What it costs (checked 28 December 2026)
 
-Page visits are free, except that someone who scrolls down the home page makes one request for the total. A direct
+Page visits are free, except that an open home page asks for the total once a minute, for up to ten minutes. A direct
 transfer uses only a few small messages. A relayed one uses Durable Object time and
 requests, and Workers Free includes 100,000 requests and 13,000 GB-s a day. Past that, new connections fail until
 00:00 UTC. On Workers Paid, use beyond the included amounts is billed. See Cloudflare's

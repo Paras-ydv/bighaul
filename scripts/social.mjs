@@ -17,6 +17,7 @@ await page.addStyleTag({
   content: `
     header a:not(.brand), .over .row, .over .also, .drop-hint, .depths, footer { display: none !important }
     header { padding-top: 26px } .brand { font-size: 40px }
+    .welcome .sun { width: 170px } .sun > * { display: none }
     .welcome { min-height: 630px } .welcome .over { padding-top: 104px; gap: 20px }
     .over h1 { font-size: 84px } .over p { font-size: 28px; font-weight: 560; max-width: none }
     .welcome .water { --ship: 780px; height: 270px }`,

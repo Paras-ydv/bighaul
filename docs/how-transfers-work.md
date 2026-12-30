@@ -115,4 +115,4 @@ A device using IPv4 and one using IPv6 won't see each other, even on the same Wi
 ## The total (`worker/counter.ts`)
 
 When a transfer finishes, the recipient's browser tells the room how many bytes it received. The room caps what one
-connection can add and passes it to a counter, which stores only the sum.
+connection can add and passes it to a counter, which stores only that sum and how many transfers have finished.

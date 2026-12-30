@@ -694,17 +694,15 @@ const scenarios = {
     const total = async () => {
       const page = await (await browser.createBrowserContext()).newPage();
       await page.goto(BASE);
-      const n = await page.evaluate(
-        async () => (await (await fetch('/api/hauled', { cache: 'no-store' })).json()).bytes,
-      );
+      const n = await page.evaluate(async () => (await fetch('/api/hauled', { cache: 'no-store' })).json());
       await page.browserContext().close();
       return n;
     };
     const settled = async (from) => {
       for (let i = 0; i < 45; i++) {
         const n = await total();
-        if (n !== from) return n;
-        await new Promise((r) => setTimeout(r, 1000)); // the server remembers the number for 30 seconds
+        if (n.bytes !== from.bytes) return n;
+        await new Promise((r) => setTimeout(r, 1000)); // the server remembers the numbers for 10 seconds
       }
       return from;
     };
@@ -712,7 +710,12 @@ const scenarios = {
     const x = await transfer({ files: [small[1]], accept: 'Accept and save', human: true });
     await sees(x.guest, 'All here');
     const next = await settled(start);
-    assert.equal(next - start, 3 * MB + 1);
+    assert.equal(next.bytes - start.bytes, 3 * MB + 1);
+    assert.equal(next.transfers - start.transfers, 1);
+    const home = await (await browser.createBrowserContext()).newPage();
+    await home.goto(BASE);
+    await sees(home, 'sent'); // on the first screen, without scrolling
+    await home.browserContext().close();
     const link = await x.host.$eval('#link', (i) => i.value);
     await x.host.evaluate(
       (room) =>
@@ -726,7 +729,8 @@ const scenarios = {
       link.split('#')[1].split('.')[0],
     );
     const last = await settled(next);
-    assert.ok(last - next < 1e9, `a made-up number added ${last - next}`);
+    assert.ok(last.bytes - next.bytes < 1e9, `a made-up number added ${last.bytes - next.bytes}`);
+    assert.equal(last.transfers - next.transfers, 1); // once for each connection
     await x.close();
   },
   'what shrinks is compressed on the way': async () => {

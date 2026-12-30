@@ -1,12 +1,14 @@
 import { DurableObject } from 'cloudflare:workers';
 
-/** One number: the bytes everyone has received. It is the only thing Haul stores. */
+/** Two numbers: how many transfers have finished, and the bytes they moved. They are the only things Haul stores. */
 export class Counter extends DurableObject<Env> {
   async add(bytes: number) {
-    await this.ctx.storage.put('bytes', (await this.total()) + bytes);
+    const now = await this.total();
+    await this.ctx.storage.put({ bytes: now.bytes + bytes, transfers: now.transfers + 1 });
   }
   async total() {
-    return (await this.ctx.storage.get<number>('bytes')) ?? 0;
+    const kept = await this.ctx.storage.get<number>(['bytes', 'transfers']);
+    return { bytes: kept.get('bytes') ?? 0, transfers: kept.get('transfers') ?? 0 };
   }
 }
 
