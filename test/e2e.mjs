@@ -591,6 +591,51 @@ const scenarios = {
   },
   'one connection crawls while the others race ahead': crawling(1),
   'every connection crawls': crawling(4),
+  'remembers a name and choices without creating a link': async () => {
+    const context = await browser.createBrowserContext();
+    const open = async () => {
+      const page = await context.newPage();
+      await page.goto(BASE);
+      return page;
+    };
+    const choose = async (page) => {
+      await (await page.waitForSelector('#files')).uploadFile(small[0]);
+      await sees(page, '1 file,');
+    };
+    const shown = (page) =>
+      page.evaluate(() => [
+        document.querySelector('#sender').value,
+        ...[...document.querySelectorAll('.check input')].map((i) => i.checked),
+        document.querySelector('#password').value,
+      ]);
+    const older = await open(); // left open the whole time
+    const page = await open();
+    await choose(page);
+    await page.type('#sender', 'Asha');
+    await page.click('.check input');
+    const [, , , password] = await shown(page);
+    await page.reload();
+    await choose(page);
+    const again = await shown(page);
+    assert.deepEqual(again.slice(0, 3), ['Asha', true, false]);
+    assert.notEqual(again[3], password); // a password is never kept
+    await older.bringToFront();
+    await choose(older);
+    assert.deepEqual((await shown(older)).slice(0, 3), ['Asha', true, false]);
+    // Typing elsewhere in a tab with older values must not bring them back.
+    await page.bringToFront();
+    await page.type('#sender', ' K');
+    await older.bringToFront();
+    await older.type('#note', 'Hello');
+    await page.reload();
+    await page.bringToFront();
+    await choose(page);
+    assert.equal((await shown(page))[0], 'Asha K');
+    await page.goto(`${BASE}/#request`);
+    await page.reload();
+    assert.equal(await (await page.waitForSelector('#sender')).evaluate((i) => i.value), 'Asha K');
+    await context.close();
+  },
   'nearby devices': async () => {
     const [a, b] = await Promise.all([browser.createBrowserContext(), browser.createBrowserContext()]);
     const [one, two] = await Promise.all([a.newPage(), b.newPage()]);

@@ -8,6 +8,7 @@ import { h } from '../ui/dom.ts';
 import { count, size } from '../ui/format.ts';
 import { Harbour } from '../ui/harbour.ts';
 import { home } from './home.ts';
+import { prefs } from './prefs.ts';
 import { sending, type Unsent } from './sending.ts';
 import { setup, type Form } from './setup.ts';
 
@@ -40,13 +41,12 @@ export function send(app: HTMLElement, to?: Addressee, chosen?: Picked[]) {
   let continuing = false;
   // The setup step has its own history entry, so the browser's back and forward buttons work.
   const settingUp = () => history.state === 'setup';
-  const newForm = (): Form => ({
-    sender: to?.sender ?? localStorage.getItem('haul.name') ?? '',
-    note: '',
-    password: to ? '' : newPassword(),
-    approve: false,
-    once: false,
+  const remembered = () => ({
+    sender: to?.sender ?? prefs.name,
+    approve: !to && prefs.approve,
+    once: !to && prefs.once,
   });
+  const newForm = (): Form => ({ ...remembered(), note: '', password: to ? '' : newPassword() });
   let form = newForm();
 
   const files = h('input', { type: 'file', multiple: true, hidden: true, id: 'files' });
@@ -72,7 +72,10 @@ export function send(app: HTMLElement, to?: Addressee, chosen?: Picked[]) {
     if (next.length > MAX_FILES) return say(TOO_MANY);
     say('');
     picked = cleanNames(next);
-    if (!settingUp()) history.pushState('setup', '');
+    if (!settingUp()) {
+      Object.assign(form, remembered()); // may have changed in another tab
+      history.pushState('setup', '');
+    }
     show();
   }
 

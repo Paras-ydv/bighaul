@@ -4,6 +4,7 @@ import { fileList } from '../ui/components.ts';
 import { h } from '../ui/dom.ts';
 import { count, size } from '../ui/format.ts';
 import type { Choose } from './home.ts';
+import { prefs } from './prefs.ts';
 
 export interface Form {
   sender: string;
@@ -39,6 +40,10 @@ export function setup(below: HTMLElement, picked: Picked[], form: Form, actions:
   });
   const approve = h('input', { type: 'checkbox', checked: form.approve });
   const once = h('input', { type: 'checkbox', checked: form.once });
+  // Only what was changed, so a tab left open can't bring back an older choice.
+  sender.oninput = () => (prefs.name = sender.value);
+  approve.oninput = () => (prefs.approve = approve.checked);
+  once.oninput = () => (prefs.once = once.checked);
   const keep = () => {
     Object.assign(form, {
       sender: sender.value,
@@ -53,7 +58,6 @@ export function setup(below: HTMLElement, picked: Picked[], form: Form, actions:
   const submit = async (e: Event) => {
     e.preventDefault();
     keep();
-    if (!named) localStorage.setItem('haul.name', form.sender.trim());
     go.disabled = true;
     go.textContent = to ? 'Sending…' : 'Creating link…';
     try {

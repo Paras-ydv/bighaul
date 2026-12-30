@@ -5,6 +5,7 @@ import type { Gift } from '../transfer/peer.ts';
 import { alerts, copyButton, incoming } from '../ui/components.ts';
 import { h } from '../ui/dom.ts';
 import { Harbour } from '../ui/harbour.ts';
+import { prefs } from './prefs.ts';
 
 interface Request extends Identity {
   sender: string;
@@ -26,7 +27,8 @@ export async function request(app: HTMLElement) {
 
   function ask() {
     const sender = h('input', { id: 'sender', maxLength: 60, autocomplete: 'name', required: true });
-    sender.value = localStorage.getItem('haul.name') ?? '';
+    sender.value = prefs.name;
+    sender.oninput = () => (prefs.name = sender.value);
     const note = h('textarea', {
       id: 'note',
       maxLength: 500,
@@ -40,7 +42,6 @@ export async function request(app: HTMLElement) {
           class: 'sheet',
           onsubmit: (e: Event) => {
             e.preventDefault();
-            localStorage.setItem('haul.name', sender.value.trim());
             void wait({ sender: sender.value.trim(), note: note.value.trim() });
           },
         },
