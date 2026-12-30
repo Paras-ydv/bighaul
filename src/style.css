@@ -47,24 +47,24 @@ h2,
 h3,
 .big,
 .brand {
-  font-stretch: 120%;
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  line-height: 1.12;
+  font-stretch: 108%;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.18;
   text-wrap: balance;
   overflow-wrap: anywhere;
 }
 h1 {
-  font-size: clamp(1.4rem, 1.1rem + 1.2vw, 1.9rem);
+  font-size: clamp(1.3rem, 1.15rem + 0.6vw, 1.55rem);
 }
 h2 {
-  font-size: 1.35rem;
+  font-size: 1.2rem;
 }
 h3 {
-  font-size: 1.15rem;
+  font-size: 1.08rem;
 }
 .big {
-  font-size: 2.4rem;
+  font-size: 1.9rem;
   font-variant-numeric: tabular-nums;
 }
 .num {
@@ -80,7 +80,7 @@ h3 {
   display: none;
 }
 b {
-  font-weight: 640;
+  font-weight: 540;
 }
 ul,
 ol {
@@ -108,7 +108,7 @@ button,
   background: var(--sheet);
   color: var(--ink);
   cursor: pointer;
-  font-weight: 640;
+  font-weight: 540;
   text-align: center;
   text-decoration: none;
   white-space: nowrap;
@@ -160,12 +160,12 @@ textarea {
   opacity: 1;
 }
 .code {
-  font-weight: 600;
+  font-weight: 540;
   letter-spacing: 0.02em;
   text-overflow: ellipsis;
 }
 label {
-  font-weight: 640;
+  font-weight: 540;
   font-size: 0.94rem;
 }
 input[type='checkbox'] {
@@ -232,7 +232,7 @@ progress::-moz-progress-bar {
 summary {
   padding: 14px 0;
   cursor: pointer;
-  font-weight: 640;
+  font-weight: 540;
 }
 
 /* Header and footer */
@@ -252,13 +252,13 @@ header a {
 }
 header a:not(.brand) {
   padding: 10px 0;
-  font-weight: 640;
+  font-weight: 540;
   font-size: 0.94rem;
   text-underline-offset: 3px;
 }
 .brand {
-  font-size: 1.6rem;
-  font-weight: 880;
+  font-size: 1.45rem;
+  font-weight: 760;
   text-decoration: none;
 }
 footer {
@@ -314,10 +314,10 @@ noscript {
 }
 .over h1 {
   max-width: 17ch;
-  font-size: clamp(2.2rem, 1.1rem + 4.7vw, 5rem);
-  font-weight: 880;
-  letter-spacing: -0.045em;
-  line-height: 0.98;
+  font-size: clamp(2rem, 1.35rem + 2.6vw, 3.5rem);
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1.05;
 }
 .over p {
   max-width: 46ch;
@@ -332,7 +332,7 @@ noscript {
   background: var(--sheet);
   color: var(--bad);
   font-size: 1rem;
-  font-weight: 640;
+  font-weight: 540;
 }
 .over .button,
 .over button:not(.primary) {
@@ -469,7 +469,7 @@ noscript {
   background: var(--on-sky);
   color: var(--sky);
   font-size: 0.94rem;
-  font-weight: 680;
+  font-weight: 580;
 }
 .sign.right {
   left: auto;
@@ -516,7 +516,7 @@ noscript {
   border-radius: 10px;
   background: var(--sheet);
   color: var(--bad);
-  font-weight: 600;
+  font-weight: 540;
 }
 .below {
   display: grid;
@@ -723,7 +723,7 @@ blockquote {
   text-decoration: underline;
   padding: 8px 0;
   color: inherit;
-  font-weight: 640;
+  font-weight: 540;
   text-underline-offset: 4px;
 }
 .reminder {
@@ -738,7 +738,7 @@ blockquote {
 }
 .names {
   overflow-wrap: anywhere;
-  font-weight: 640;
+  font-weight: 540;
 }
 .devices > li {
   display: flex;
@@ -766,10 +766,10 @@ blockquote {
 .tally b {
   display: block;
   color: var(--on-sea);
-  font-size: clamp(2.4rem, 1.6rem + 3vw, 4rem);
-  font-weight: 880;
-  letter-spacing: -0.04em;
-  line-height: 1;
+  font-size: clamp(1.9rem, 1.5rem + 1.6vw, 2.8rem);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
 }
 .depths {
   margin: 0 auto;
@@ -777,7 +777,7 @@ blockquote {
   color: var(--on-sea);
 }
 .depths h2 {
-  font-size: clamp(1.6rem, 1.2rem + 1.5vw, 2.3rem);
+  font-size: clamp(1.4rem, 1.2rem + 0.8vw, 1.8rem);
 }
 .steps {
   display: grid;
